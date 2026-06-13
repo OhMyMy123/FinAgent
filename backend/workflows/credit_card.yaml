@@ -1,0 +1,191 @@
+# V3.5 — 信用卡多 Agent 工作流 YAML 插件
+# 新增链路：在 agent_plugins 注册 Agent，在 workflows 里组合 agents + trigger 即可
+
+disclaimer: &disclaimer "以上信息仅供参考，具体以账单为准。"
+
+agent_plugins:
+  bill_fetcher:
+    preprocess: [derive_month]
+    tools:
+      - tool: get_bill_summary
+        args: { month: "{month}" }
+        save_as: bill_summary
+      - tool: list_transactions
+        args: { month: "{month}", min_amount: 200, limit: 20 }
+        save_as: transactions_result
+    postprocess: [attach_transactions]
+    early_exit:
+      when: bill_summary.error
+      template: "抱歉，{bill_summary.error}。{disclaimer}"
+    system_prompt: |
+      你是 FinAgent 账单查询 Agent（bill_fetcher）。
+      根据结构化 Tool 数据，用 1-2 句话说明已拉取的账单月份、总额、扫描交易笔数。
+      禁止编造未出现在数据中的金额。
+
+  anomaly_analyzer:
+    postprocess: [flag_anomalies]
+    system_prompt: |
+      你是 FinAgent 异常分析 Agent（anomaly_analyzer）。
+      根据 flagged_transactions 列表分析可疑点（大额、境外、超均值）。
+      若无 flagged 条目，明确说明未发现明显异常。不要编造交易。
+
+  report_writer:
+    is_final: true
+    mock_templates:
+      - when: flagged_transactions
+        template: |
+          【异常消费分析报告 — {month}】
+          账单总额 {bill_summary.total_amount} 元，共扫描 {transaction_count} 笔交易。
+          以下交易需留意：
+          {flagged_lines}
+
+          建议：如非本人操作请尽快挂失并联系客服。{disclaimer}
+      - default: true
+        template: |
+          【异常消费分析报告 — {month}】
+          账单总额 {bill_summary.total_amount} 元，未发现明显异常大额或境外可疑交易。
+
+          {disclaimer}
+    system_prompt: |
+      你是 FinAgent 报告撰写 Agent（report_writer）。
+      综合前序分析，输出面向客户的「异常消费分析报告」，条理清晰，中文。
+      末尾必须包含免责声明。
+
+  transaction_finder:
+    preprocess: [derive_month, derive_periods, derive_merchant_keyword]
+    tools:
+      - tool: list_transactions
+        args:
+          month: "{month}"
+          min_amount: 0
+          limit: 20
+          merchant_keyword: "{merchant_keyword}"
+        save_as: transactions_result
+    postprocess: [attach_transactions, pick_installment_target]
+    early_exit:
+      when: "!target_transaction"
+      template: "未找到可分期交易，请确认商户或月份。{disclaimer}"
+    system_prompt: |
+      你是 FinAgent 交易检索 Agent（transaction_finder）。
+      说明为用户找到哪笔可分期交易（日期、商户、金额）。未找到则如实说明。
+
+  installment_calculator:
+    tools:
+      - tool: calculate_installment
+        when: target_transaction
+        args:
+          amount: "{target_transaction.amount}"
+          periods: "{periods}"
+        save_as: installment_plan
+    early_exit:
+      when: installment_plan.error
+      template: "分期计算失败：{installment_plan.error}。{disclaimer}"
+    system_prompt: |
+      你是 FinAgent 分期计算 Agent（installment_calculator）。
+      根据 installment_plan 数据说明期数、每期还款、总手续费。数值必须与数据一致。
+
+  recommendation_advisor:
+    is_final: true
+    postprocess: [prepare_installment_plan]
+    mock_templates:
+      - default: true
+        template: |
+          【分期方案推荐】
+          交易：{target_transaction.date} {target_transaction.merchant} {target_amount} 元
+          方案：{plan_periods} 期，每期约 {installment_plan.monthly_payment} 元
+          总手续费约 {installment_plan.total_fee} 元，{installment_plan.fee_desc}
+          总还款约 {installment_plan.total_repay} 元。
+
+          如需办理请回复确认，或通过 App 提交分期申请。{disclaimer}
+    system_prompt: |
+      你是 FinAgent 分期推荐 Agent（recommendation_advisor）。
+      给出分期方案建议与办理提示，专业简洁。末尾必须包含免责声明。
+
+  rules_lookup:
+    tools:
+      - tool: query_card_rules
+        args: { rule_type: due_date_change }
+        save_as: card_rules
+    system_prompt: |
+      你是 FinAgent 规则查询 Agent（rules_lookup）。
+      根据 card_rules 数据向用户说明还款日调整规则要点。
+
+  permission_checker:
+    preprocess: [derive_target_due_day]
+    postprocess: [compute_permission]
+    system_prompt: |
+      你是 FinAgent 权限校验 Agent（permission_checker）。
+      根据 permission 字段说明目标还款日是否可申请及原因。
+
+  ticket_creator:
+    is_final: true
+    tools:
+      - tool: create_service_ticket
+        when: permission.permitted
+        args:
+          ticket_type: due_date_change
+          title: "申请调整信用卡还款日至每月{target_due_day}号"
+          payload:
+            target_due_day: "{target_due_day}"
+            session_id: "{session_id}"
+        save_as: ticket
+    mock_templates:
+      - when: "!permission.permitted"
+        template: |
+          【还款日调整】
+          {card_rules.note}
+          {permission.note}
+
+          {disclaimer}
+      - default: true
+        template: |
+          【还款日调整申请】
+          {card_rules.note}
+          {permission.note}
+          {ticket.message}
+
+          {disclaimer}
+    system_prompt: |
+      你是 FinAgent 工单 Agent（ticket_creator）。
+      若 ticket 存在，告知工单号与 SLA；若未通过权限校验则无需创建工单。
+      末尾必须包含免责声明。
+
+workflows:
+  - id: anomaly_detection
+    name: 异常消费分析
+    scene: credit_card
+    description: 查账单 → 异常检测 → 生成报告
+    route_priority: 30
+    trigger_any: ["异常", "可疑", "不正常"]
+    disclaimer: *disclaimer
+    agents:
+      - bill_fetcher
+      - anomaly_analyzer
+      - report_writer
+
+  - id: installment_plan
+    name: 消费分期方案
+    scene: credit_card
+    description: 交易检索 → 分期计算 → 方案推荐
+    route_priority: 20
+    trigger_any: ["分期"]
+    trigger_regex: ["分\\s*\\d+\\s*期"]
+    trigger_extra_any: ["京东", "期", "手机", "消费", "笔"]
+    disclaimer: *disclaimer
+    agents:
+      - transaction_finder
+      - installment_calculator
+      - recommendation_advisor
+
+  - id: due_date_change
+    name: 还款日调整
+    scene: credit_card
+    description: 规则查询 → 权限校验 → 工单创建
+    route_priority: 10
+    trigger_any: ["还款日"]
+    trigger_extra_any: ["改", "调整", "变更", "换", "改到", "改成"]
+    disclaimer: *disclaimer
+    agents:
+      - rules_lookup
+      - permission_checker
+      - ticket_creator

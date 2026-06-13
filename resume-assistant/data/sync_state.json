@@ -1,0 +1,29 @@
+{
+  "master_version": "1.0.0",
+  "platforms": {
+    "boss": {
+      "last_synced_version": "1.0.0",
+      "last_synced_at": "2026-06-05",
+      "attachment_updated": true,
+      "notes": ""
+    },
+    "liepin": {
+      "last_synced_version": "0.9.0",
+      "last_synced_at": "2026-05-20",
+      "attachment_updated": false,
+      "notes": "工作经历第2段未更新"
+    },
+    "zhaopin": {
+      "last_synced_version": "0.9.0",
+      "last_synced_at": "2026-05-15",
+      "attachment_updated": false,
+      "notes": ""
+    },
+    "maimai": {
+      "last_synced_version": "0.8.0",
+      "last_synced_at": "2026-04-01",
+      "attachment_updated": null,
+      "notes": "低优先级，可暂缓"
+    }
+  }
+}

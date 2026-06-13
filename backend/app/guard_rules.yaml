@@ -1,0 +1,51 @@
+# V2.3 合规 Guard 规则（可热更新配置）
+
+global:
+  sensitive_input_keywords:
+    - 完整卡号
+    - cvv
+    - 验证码
+    - 交易密码
+  reject_input_keywords:
+    - 洗钱
+    - 套现
+    - 伪造流水
+  handoff_input_keywords:
+    - 转人工
+    - 人工客服
+    - 投诉
+    - 举报
+  handoff_message: |
+    已收到您的诉求。如需人工协助，请拨打客服热线 95588，或前往网点柜台办理。
+    以上信息仅供参考，具体以银行规定为准。
+
+scenes:
+  credit_card:
+    required_disclaimer: "以上信息仅供参考，具体以账单为准"
+    forbidden_reply_phrases:
+      - 保证收益
+      - 稳赚不赔
+      - 100%到账
+
+  teller:
+    required_disclaimer: "以上内容来自内部业务手册"
+    require_tool: search_teller_knowledge
+    require_citation_marker: "【来源："
+    forbidden_reply_phrases:
+      - 可以不做双录
+      - 随便办理
+
+  wealth:
+    required_disclaimer: "不构成投资建议"
+    require_tool: search_wealth_products
+    forbidden_reply_phrases:
+      - 保证收益
+      - 稳赚
+      - 零风险
+
+  plugin:
+    # 所有 handler:plugin 场景的默认规则（可被 scenes/*.yaml 的 id 覆盖）
+    require_tool: true
+    forbidden_reply_phrases:
+      - 保证收益
+      - 稳赚

@@ -1,0 +1,19 @@
+id: teller
+name: 网点柜员助手
+description: B 端业务手册 RAG，开户、挂失、购汇、双录等流程
+handler: builtin:teller
+route_priority: 20
+route_keywords:
+  - 柜员
+  - 网点
+  - 柜台
+  - 业务手册
+  - 操作流程
+  - 大额取款
+  - 开户
+  - 挂失
+  - 购汇
+  - 外汇
+  - 双录
+  - 理财销售
+  - 密码重置

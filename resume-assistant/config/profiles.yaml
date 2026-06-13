@@ -1,0 +1,61 @@
+# 求职方向配置 — 每个方向有独立关键词权重，用于 JD 自动打分
+profiles:
+  java_backend:
+    name: Java 后端开发
+    weight: 1.0
+    must_have:
+      - java
+      - spring
+      - springboot
+      - spring boot
+      - 微服务
+      - mysql
+      - redis
+    nice_to_have:
+      - kafka
+      - rabbitmq
+      - docker
+      - kubernetes
+      - k8s
+      - mybatis
+      - jvm
+      - 分布式
+      - 高并发
+    exclude:
+      - 前端为主
+      - 纯前端
+      - android
+      - ios
+      - 测试工程师
+      - 运维为主
+
+  ai_application:
+    name: AI 应用开发
+    weight: 1.0
+    must_have:
+      - ai
+      - 人工智能
+      - llm
+      - 大模型
+      - gpt
+      - agent
+      - rag
+      - prompt
+      - langchain
+      - python
+    nice_to_have:
+      - fine-tune
+      - 微调
+      - embedding
+      - vector
+      - 向量
+      - openai
+      - 多模态
+      - nlp
+      - 机器学习
+    exclude:
+      - 纯算法研究
+      - 博士
+      - 发表论文
+      - 纯cv
+      - 纯nlp研究

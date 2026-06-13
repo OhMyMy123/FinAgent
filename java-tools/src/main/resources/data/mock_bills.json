@@ -1,0 +1,38 @@
+{
+  "user_id": "user_001",
+  "user_name": "张先生",
+  "card_last4": "6688",
+  "credit_limit": 50000,
+  "bills": {
+    "2026-05": {
+      "total_amount": 8520.35,
+      "min_payment": 852.04,
+      "due_date": "2026-06-15",
+      "used_limit": 23450.00
+    },
+    "2026-04": {
+      "total_amount": 6210.80,
+      "min_payment": 621.08,
+      "due_date": "2026-05-15",
+      "used_limit": 19800.00
+    }
+  },
+  "transactions": {
+    "2026-05": [
+      {"date": "2026-05-02", "merchant": "京东", "amount": 3999.00, "category": "购物"},
+      {"date": "2026-05-05", "merchant": "星巴克", "amount": 38.00, "category": "餐饮"},
+      {"date": "2026-05-08", "merchant": "美团外卖", "amount": 56.50, "category": "餐饮"},
+      {"date": "2026-05-12", "merchant": "境外-Amazon", "amount": 98.00, "category": "境外"},
+      {"date": "2026-05-15", "merchant": "滴滴出行", "amount": 45.20, "category": "交通"},
+      {"date": "2026-05-18", "merchant": "盒马鲜生", "amount": 328.65, "category": "购物"},
+      {"date": "2026-05-20", "merchant": "话费充值", "amount": 100.00, "category": "生活"},
+      {"date": "2026-05-22", "merchant": "优衣库", "amount": 459.00, "category": "购物"},
+      {"date": "2026-05-25", "merchant": "海底捞", "amount": 268.00, "category": "餐饮"},
+      {"date": "2026-05-28", "merchant": "中石化", "amount": 380.00, "category": "交通"}
+    ],
+    "2026-04": [
+      {"date": "2026-04-03", "merchant": "苹果官网", "amount": 2999.00, "category": "购物"},
+      {"date": "2026-04-10", "merchant": "携程", "amount": 1580.00, "category": "旅行"}
+    ]
+  }
+}

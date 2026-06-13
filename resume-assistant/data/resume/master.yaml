@@ -1,0 +1,63 @@
+# 简历主数据源（SSOT）
+# 你在简历生成网站改完后，把关键内容同步到这里；PDF 路径记录版本即可
+version: "1.0.0"
+updated_at: "2026-06-05"
+pdf_path: "data/resume/resume.pdf"
+pdf_updated_at: "2026-06-05"
+
+basics:
+  name: "你的名字"
+  title: "Java 后端 / AI 应用开发"
+  years: 5
+  location: "北京"
+  phone: "138****0000"
+  email: "you@example.com"
+  summary: |
+    5年后端开发经验，熟悉 Java/Spring 微服务架构与高并发系统设计。
+    近期专注 AI 应用落地，具备 RAG、Agent、大模型 API 集成实战经验。
+
+skills:
+  java_backend:
+    - Java
+    - Spring Boot
+    - Spring Cloud
+    - MySQL
+    - Redis
+    - Kafka
+    - Docker
+  ai_application:
+    - Python
+    - LLM / RAG
+    - LangChain
+    - Prompt Engineering
+    - Vector DB
+    - Agent 工作流
+
+experiences:
+  - company: "某科技公司"
+    role: "高级 Java 开发工程师"
+    period: "2022.03 - 至今"
+    highlights:
+      - "负责核心业务微服务重构，QPS 提升 3 倍，P99 延迟降低 40%"
+      - "主导订单中台从单体到 Spring Cloud 迁移，支撑日活百万级"
+      - "落地 RAG 知识库问答系统，客服自动回复率提升至 65%"
+
+projects:
+  - name: "智能客服 RAG 系统"
+    tags: [ai_application]
+    period: "2024.06 - 2025.03"
+    description: |
+      基于 LangChain + 向量数据库构建企业知识库问答，支持多轮对话与工单流转。
+    tech: [Python, LangChain, Milvus, FastAPI, GPT-4]
+  - name: "订单中台微服务"
+    tags: [java_backend]
+    period: "2023.01 - 2024.05"
+    description: |
+      设计并实现订单全链路微服务，包含下单、支付、履约、售后等 8 个核心服务。
+    tech: [Java, Spring Cloud, Kafka, MySQL, Redis]
+
+education:
+  - school: "某大学"
+    degree: "本科"
+    major: "计算机科学与技术"
+    period: "2015 - 2019"

@@ -1,0 +1,14 @@
+id: credit_card
+name: 信用卡智能助手
+description: C 端账单、还款日、消费明细与境外交易查询
+handler: builtin:credit_card
+route_priority: 10
+default_fallback: true
+route_keywords:
+  - 账单
+  - 信用卡
+  - 还款
+  - 消费
+  - 交易
+  - 境外
+  - 额度

@@ -1,0 +1,33 @@
+id: wealth
+name: 理财投顾助手
+description: 闲钱理财与产品检索 Demo（YAML 插件场景）
+handler: plugin
+route_priority: 15
+route_keywords:
+  - 理财
+  - 基金
+  - 余额宝
+  - 闲钱
+  - 稳健
+  - 投资
+disclaimer: 以上建议仅供参考，不构成投资建议。投资有风险，决策需谨慎。
+system_prompt: |
+  你是 FinAgent 理财投顾助手。回答须基于 search_wealth_products 工具返回的数据，不得编造收益率。
+  末尾必须加免责声明。
+tools:
+  - name: search_wealth_products
+    description: 按风险偏好或关键词检索理财产品
+    implementation: search_wealth_products
+mock_rules:
+  - when_any: ["闲钱", "怎么理财", "10万", "稳健"]
+    tool: search_wealth_products
+    args:
+      risk_level: 稳健
+  - when_any: ["对比", "余额宝", "基金"]
+    tool: search_wealth_products
+    args:
+      query: "{message}"
+  - default: true
+    tool: search_wealth_products
+    args:
+      query: "{message}"

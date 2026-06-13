@@ -1,0 +1,61 @@
+# 招聘平台配置 — 针对你的使用比例：BOSS 40% / 猎聘 40% / 智联 10% / 其他 5%
+platforms:
+  boss:
+    name: BOSS直聘
+    weight: 0.40
+    web_url: https://www.zhipin.com
+    resume_edit_url: https://www.zhipin.com/web/geek/resume
+    prefer_web: true
+    notes: |
+      网页版适合 Agent 辅助：在线简历编辑 + 附件上传。
+      BOSS 投递时「打招呼语」很重要，用 agent greet 命令生成。
+    fields:
+      - 基本信息
+      - 工作经历
+      - 项目经历
+      - 教育经历
+      - 专业技能
+      - 附件简历
+
+  liepin:
+    name: 猎聘
+    weight: 0.40
+    web_url: https://www.liepin.com
+    resume_edit_url: https://h.liepin.com/resume/
+    prefer_web: true
+    notes: |
+      猎聘简历偏正式，工作经历描述可稍长。
+      建议与 BOSS 共用主简历，但猎聘版强调职级与成果量化。
+    fields:
+      - 个人信息
+      - 职业意向
+      - 工作经历
+      - 项目经历
+      - 教育背景
+      - 语言能力
+      - 附件简历
+
+  zhaopin:
+    name: 智联招聘
+    weight: 0.10
+    web_url: https://www.zhaopin.com
+    resume_edit_url: https://i.zhaopin.com/resume
+    prefer_web: true
+    notes: 更新频率可低于 BOSS/猎聘，但附件简历版本需保持一致。
+    fields:
+      - 基本信息
+      - 求职意向
+      - 工作经历
+      - 项目经验
+      - 教育经历
+      - 附件简历
+
+  maimai:
+    name: 脉脉
+    weight: 0.05
+    web_url: https://maimai.cn
+    prefer_web: false
+    notes: 以人脉和内推为主，简历维护优先级最低。
+    fields:
+      - 个人简介
+      - 工作经历

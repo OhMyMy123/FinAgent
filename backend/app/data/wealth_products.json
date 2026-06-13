@@ -1,0 +1,31 @@
+{
+  "products": [
+    {
+      "id": "wp_001",
+      "name": "稳健享利90天",
+      "risk_level": "R2",
+      "risk_label": "稳健",
+      "yield_desc": "业绩比较基准 3.20%",
+      "min_amount": 1000,
+      "category": "固收类"
+    },
+    {
+      "id": "wp_002",
+      "name": "金选平衡混合",
+      "risk_level": "R3",
+      "risk_label": "平衡",
+      "yield_desc": "近一年 5.10%",
+      "min_amount": 10000,
+      "category": "混合基金"
+    },
+    {
+      "id": "wp_003",
+      "name": "天天盈货币",
+      "risk_level": "R1",
+      "risk_label": "低风险",
+      "yield_desc": "7日年化 1.85%",
+      "min_amount": 1,
+      "category": "货币类"
+    }
+  ]
+}
