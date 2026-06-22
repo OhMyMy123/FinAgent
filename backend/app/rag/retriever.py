@@ -1,55 +1,82 @@
-"""柜员知识库检索 — 轻量关键词 + 标题匹配（V1 无需向量库）"""
+"""V4.1.0/V4.1.1 — 柜员 RAG 检索门面（keyword | vector；hybrid → V4.1.2）"""
 
-import json
-from functools import lru_cache
-from pathlib import Path
-from typing import Any, Dict, List
+from __future__ import annotations
 
-KB_PATH = Path(__file__).resolve().parent.parent / "data" / "teller_kb.json"
+import logging
+from typing import Any, Dict
+
+import app.config as config_mod
+from app.rag.chunker import clear_chunk_cache, load_chunks
+from app.rag.embedder import clear_embedder_cache
+from app.rag.keyword_retriever import search_chunks_keyword
+from app.rag.models import search_result_payload
+from app.rag.vector_retriever import search_chunks_vector
+from app.rag.vector_store import clear_vector_index_cache, get_vector_index
+
+logger = logging.getLogger(__name__)
 
 
-@lru_cache(maxsize=1)
-def _load_kb() -> List[Dict[str, Any]]:
-    with open(KB_PATH, encoding="utf-8") as f:
-        return json.load(f)
+def clear_rag_cache() -> None:
+    clear_chunk_cache()
+    clear_vector_index_cache()
+    clear_embedder_cache()
 
 
-def _score_doc(query: str, doc: Dict[str, Any]) -> float:
-    q = query.lower()
-    score = 0.0
-    title = doc.get("title", "")
-    if title and title in query:
-        score += 5.0
-    for kw in doc.get("keywords", []):
-        if kw.lower() in q or kw in query:
-            score += 3.0
-    content = doc.get("content", "")
-    for token in query:
-        if len(token.strip()) >= 2 and token in content:
-            score += 0.1
-    for part in q.replace("？", "").replace("?", "").split():
-        if len(part) >= 2 and part in content.lower():
-            score += 1.0
-    return score
+def chunk_count() -> int:
+    return len(load_chunks())
+
+
+def vector_index_ready() -> bool:
+    path = config_mod.settings.rag_embeddings_path.strip() or None
+    return get_vector_index(config_mod.settings.rag_chunk_path.strip() or None, path) is not None
 
 
 def search_knowledge(query: str, top_k: int = 3) -> Dict[str, Any]:
-    docs = _load_kb()
-    ranked = sorted(docs, key=lambda d: _score_doc(query, d), reverse=True)
-    hits = [d for d in ranked if _score_doc(query, d) > 0][:top_k]
-    if not hits and ranked:
-        hits = ranked[:1]
-    return {
-        "query": query,
-        "count": len(hits),
-        "documents": [
-            {
-                "id": d["id"],
-                "title": d["title"],
-                "category": d.get("category", ""),
-                "content": d["content"],
-                "score": round(_score_doc(query, d), 2),
-            }
-            for d in hits
-        ],
-    }
+    backend = config_mod.settings.rag_backend
+    chunk_path = config_mod.settings.rag_chunk_path.strip() or None
+    emb_path = config_mod.settings.rag_embeddings_path.strip() or None
+    chunks = list(load_chunks(chunk_path))
+
+    if backend == "vector":
+        try:
+            documents = search_chunks_vector(
+                query,
+                top_k=top_k,
+                chunks_path=chunk_path,
+                embeddings_path=emb_path,
+            )
+            if documents:
+                return search_result_payload(
+                    query,
+                    documents,
+                    retrieval_method="vector",
+                    rag_backend="vector",
+                )
+        except Exception as exc:
+            logger.warning("向量检索失败，回退 keyword: %s", exc)
+
+        documents = search_chunks_keyword(query, chunks, top_k=top_k)
+        return search_result_payload(
+            query,
+            documents,
+            retrieval_method="keyword_fallback",
+            rag_backend="vector",
+        )
+
+    if backend == "hybrid":
+        logger.info("RAG hybrid 尚未实现 (V4.1.2)，使用 keyword")
+        documents = search_chunks_keyword(query, chunks, top_k=top_k)
+        return search_result_payload(
+            query,
+            documents,
+            retrieval_method="keyword",
+            rag_backend="keyword",
+        )
+
+    documents = search_chunks_keyword(query, chunks, top_k=top_k)
+    return search_result_payload(
+        query,
+        documents,
+        retrieval_method="keyword",
+        rag_backend="keyword",
+    )

@@ -56,10 +56,22 @@ class Settings:
 
         self.langfuse_host: str = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com")
 
+        # V4.1.x — 柜员 RAG（keyword | vector | hybrid；Chroma → V4.1.2）
+        self.rag_backend: str = os.getenv("RAG_BACKEND", "keyword").strip().lower() or "keyword"
+        self.teller_kb_path: str = os.getenv("TELLER_KB_PATH", "").strip()
+        self.rag_chunk_path: str = os.getenv("RAG_CHUNK_PATH", "").strip()
+        self.rag_chunk_max_chars: int = int(os.getenv("RAG_CHUNK_MAX_CHARS", "480"))
+        self.rag_chunk_overlap: int = int(os.getenv("RAG_CHUNK_OVERLAP", "48"))
+        # V4.1.1 — 向量 RAG（内存 JSON 索引；Chroma → V4.1.2）
+        self.rag_embedding_model: str = os.getenv("RAG_EMBEDDING_MODEL", "").strip()
+        self.rag_embeddings_path: str = os.getenv("RAG_EMBEDDINGS_PATH", "").strip()
+        self.rag_embedding_provider: str = (
+            os.getenv("RAG_EMBEDDING_PROVIDER", "auto").strip().lower() or "auto"
+        )
+
 
 
     @property
-
     def use_mock_agent(self) -> bool:
 
         if self.mock_agent:
@@ -83,6 +95,22 @@ class Settings:
     @property
     def java_tools_enabled(self) -> bool:
         return bool(self.java_tool_base_url)
+
+    @property
+    def rag_embedding_provider_resolved(self) -> str:
+        if self.rag_embedding_provider in ("openai", "hash"):
+            return self.rag_embedding_provider
+        if self.openai_api_key.strip():
+            return "openai"
+        return "hash"
+
+    @property
+    def rag_embedding_model_resolved(self) -> str:
+        if self.rag_embedding_model:
+            return self.rag_embedding_model
+        if "dashscope.aliyuncs.com" in self.openai_base_url:
+            return "text-embedding-v3"
+        return "text-embedding-3-small"
 
 
 

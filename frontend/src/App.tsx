@@ -38,7 +38,7 @@ export default function ChatPage() {
       id: "welcome",
       role: "assistant",
       content:
-        "您好，我是 FinAgent V3.6。LLM 模式下支持语义工作流路由；信用卡场景含 YAML 插件工作流（异常分析 / 分期 / 还款日调整）及柜员、理财场景。右侧面板可查看工作流、Checkpoint 与 API Token。",
+        "您好，我是 FinAgent V4.1.1。柜员 RAG 支持 keyword / vector 检索；支持工作流路由可观测。右侧面板可查看工作流、Checkpoint 与 API Token。",
     },
   ]);
   const [input, setInput] = useState("");
@@ -122,6 +122,8 @@ export default function ChatPage() {
     let resolvedScene = scene;
     let agentsUsed: string[] = [];
     let workflowName = "";
+    let routingMethod = "";
+    let routingReason = "";
 
     try {
       const meta = await sendChatStream(trimmed, sessionId, scene, (event) => {
@@ -165,6 +167,8 @@ export default function ChatPage() {
           citations = event.citations ?? [];
           agentsUsed = event.agents_used ?? [];
           workflowName = event.workflow_name ?? "";
+          routingMethod = event.routing_method ?? "";
+          routingReason = event.routing_reason ?? "";
           if (event.tool_calls?.length) toolCalls = event.tool_calls;
           if (event.reply) streamed = event.reply;
         }
@@ -186,6 +190,8 @@ export default function ChatPage() {
                 citations,
                 agents_used: agentsUsed,
                 workflow_name: workflowName,
+                routing_method: routingMethod,
+                routing_reason: routingReason,
                 streaming: false,
               }
             : m
@@ -284,6 +290,15 @@ export default function ChatPage() {
                           ({msg.agents_used.join(" → ")})
                         </span>
                       )}
+                    </div>
+                  )}
+                  {msg.routing_reason && msg.role === "assistant" && !msg.streaming && (
+                    <div className="mb-2 rounded-lg border border-violet-200 bg-violet-50 px-2 py-1 text-xs text-violet-900">
+                      <span className="font-medium">
+                        路由
+                        {msg.routing_method ? ` · ${msg.routing_method}` : ""}
+                      </span>
+                      <div className="mt-0.5 text-violet-800">{msg.routing_reason}</div>
                     </div>
                   )}
                   {msg.scene && msg.role === "assistant" && msg.id !== "welcome" && (

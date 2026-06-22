@@ -51,6 +51,14 @@ class ChatResponse(BaseModel):
     workflow_id: Optional[str] = Field(default=None, description="V3.3 多 Agent 工作流 ID")
     workflow_name: Optional[str] = Field(default=None, description="V3.3 工作流名称")
     agents_used: List[str] = Field(default_factory=list, description="V3.3 协作 Agent 链路")
+    routing_method: Optional[str] = Field(
+        default=None,
+        description="V4.0 工作流路由方式：none | keyword | llm | keyword_fallback",
+    )
+    routing_reason: Optional[str] = Field(
+        default=None,
+        description="V4.0 工作流路由理由（可解释性）",
+    )
 
 
 class BatchChatResponse(BaseModel):
@@ -115,7 +123,7 @@ class WorkflowSummary(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     agent_mode: str
-    version: str = "3.6.0"
+    version: str = "4.1.1"
     checkpoint_backend: str = Field(
         default="memory",
         description="LangGraph checkpoint backend: memory | redis",
@@ -130,6 +138,9 @@ class HealthResponse(BaseModel):
     java_tool_backend: str = Field(default="local", description="local | http")
     java_tool_base_url: Optional[str] = None
     workflow_count: int = Field(default=0, description="V3.3 已注册多 Agent 工作流数量")
+    rag_backend: str = Field(default="keyword", description="V4.1.x 柜员 RAG 后端：keyword | vector | hybrid")
+    rag_chunk_count: int = Field(default=0, description="V4.1.0 柜员知识库 chunk 数量")
+    rag_vector_ready: bool = Field(default=False, description="V4.1.1 向量索引 JSON 是否已加载")
 
 
 class ErrorResponse(BaseModel):

@@ -33,6 +33,8 @@ _CHECKPOINT_VALUE_KEYS = (
     "current_agent",
     "step_outputs",
     "agents_completed",
+    "routing_method",
+    "routing_reason",
 )
 
 

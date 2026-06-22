@@ -1,15 +1,21 @@
-# FinAgent — 金融智能客服全栈 Demo (V3.3)
+# FinAgent — 金融智能客服全栈 Demo (V4.1.1)
 
-Monorepo 全栈项目：**Python AI 后端 + React 前端**。
+Monorepo 全栈项目：**Python AI 后端 + React 前端 + Java Tool 服务**。
 
-- **C 端**：信用卡账单 / 交易查询
+- **C 端**：信用卡账单 / 交易查询 + 多 Agent 工作流
 - **B 端**：网点柜员知识助手（RAG）
 - **V2.2**：**YAML 场景插件** — 新增场景只需加 `backend/scenes/*.yaml`
 - **V2.4**：**Golden Eval + CI** — YAML 数据集、Eval 报告、GitHub Actions
 - **V2.5**：**平台化 API** — 会话管理、批量对话、结构化响应、可选 API Key 鉴权
-- **V3.1**：**Java Tool HTTP** — 账单 Tool 可切换为 Java Spring Boot 业务服务
-- **V3.2**：**LangGraph Checkpoint** — 编排图状态按 `session_id` 持久化（memory / Redis Stack）
-- **V3.3**：**多 Agent 协作链路** — 信用卡 3 条工作流（异常分析 / 分期 / 还款日调整）
+- **V3.1**：**Java Tool HTTP** — 账单 / 分期 / 规则 / 工单 Tool 可切换 Java 服务
+- **V3.2**：**LangGraph Checkpoint** — 编排图状态按 `session_id` 持久化
+- **V3.3–V3.5**：**多 Agent 工作流** — 3 条信用卡链路，YAML 插件化，每 Agent 一个 node
+- **V3.6**：**LLM 工作流路由** — LLM 模式语义选路，失败回退关键词
+- **V4.0**：**路由可观测** — `routing_method`、`routing_reason`
+- **V4.1.0**：**柜员 RAG Chunk 化** — chunk 索引 + 模块化 RAG + keyword 检索
+- **V4.1.1**：**向量 RAG** — OpenAI Embedding + 内存 JSON 索引 + cosine 检索（Chroma → V4.1.2）
+
+> 未来规划见 [ROADMAP.md](ROADMAP.md)
 
 ## V2.2 场景插件架构
 
@@ -80,7 +86,7 @@ python -m eval.run_eval --output eval-reports
 
 | 接口 | 说明 |
 |------|------|
-| `GET /api/health` | 版本 3.3.0、workflow_count、checkpoint_backend |
+| `GET /api/health` | 版本 4.1.1、workflow_count、rag_backend、rag_chunk_count、rag_vector_ready |
 | `GET /api/scenes` | 列出 YAML 注册的场景 |
 | `GET /api/workflows` | 列出多 Agent 工作流（V3.3） |
 | `POST /api/chat` | 同步对话（含 request_id、tools_used、guard_violations） |
@@ -114,14 +120,93 @@ OpenAPI 文档：http://127.0.0.1:8000/docs
 
 ## 演进路线
 
-- **V2.1**（待做）：Docker 化
-- **V2.2**：YAML 场景插件 ✅
-- **V2.3**：完整合规 Guard ✅
-- **V2.4**：Eval / CI 扩展 ✅
-- **V2.5**：平台化 API 增强 ✅
-- **V3.1**：Java Tool HTTP 服务 ✅
-- **V3.2**：LangGraph Checkpoint ✅
-- **V3.3**：多 Agent 协作链路 ✅
+详见 [ROADMAP.md](ROADMAP.md)。
+
+- **V2.1**（并入 V5.0）：Docker 化
+- **V2.2–V2.5**：场景插件 / Guard / Eval / 平台 API ✅
+- **V3.1–V3.6**：Java Tool / Checkpoint / 工作流 / YAML 插件 / LLM 路由 ✅
+- **V4.0**：路由可观测 ✅
+- **V4.1.0**：柜员 RAG chunk 化 ✅
+- **V4.1.1**：向量 RAG（JSON 索引 + cosine）✅
+- **V4.1.2+**：Hybrid / Chroma 持久化…（规划中）
+
+## V4.1.1 柜员 RAG（Vector）
+
+```
+teller_kb_chunks.json → build_teller_embeddings.py → teller_kb_embeddings.json
+                              ↓
+                    vector_store (内存 cosine)
+                              ↓
+                    embedder (OpenAI 或离线 hash)
+                              ↓
+                    retriever 门面 (RAG_BACKEND=vector，失败回退 keyword)
+```
+
+| 组件 | 路径 |
+|------|------|
+| Embedding | `backend/app/rag/embedder.py` |
+| 向量索引 | `backend/app/rag/vector_store.py` |
+| 向量检索 | `backend/app/rag/vector_retriever.py` |
+| 向量数据 | `backend/app/data/teller_kb_embeddings.json` |
+| 建向量脚本 | `backend/scripts/build_teller_embeddings.py` |
+
+启用向量检索（`.env`）：
+
+```env
+RAG_BACKEND=vector
+RAG_EMBEDDINGS_PATH=app/data/teller_kb_embeddings.json
+RAG_EMBEDDING_MODEL=text-embedding-3-small
+# 有 OPENAI_API_KEY 时 query 走 OpenAI；建索引可 --provider openai
+```
+
+重建向量索引（离线 CI 用 hash；生产用 OpenAI）：
+
+```powershell
+cd backend
+python scripts/build_teller_embeddings.py --provider hash
+# 或：python scripts/build_teller_embeddings.py --provider openai
+```
+
+## V4.1.0 柜员 RAG（Chunk + Keyword）
+
+```
+teller_kb.json → chunker → teller_kb_chunks.json
+                              ↓
+                    keyword_retriever (chunk 级打分)
+                              ↓
+                    retriever 门面 (RAG_BACKEND=keyword)
+                              ↓
+                    search_teller_knowledge Tool
+```
+
+| 组件 | 路径 |
+|------|------|
+| 数据模型 | `backend/app/rag/models.py` |
+| 切块 | `backend/app/rag/chunker.py` |
+| 关键词检索 | `backend/app/rag/keyword_retriever.py` |
+| 门面 | `backend/app/rag/retriever.py` |
+| Chunk 数据 | `backend/app/data/teller_kb_chunks.json` |
+| 建索引脚本 | `backend/scripts/build_teller_chunks.py` |
+
+重建 chunk 索引：
+
+```powershell
+cd backend
+python scripts/build_teller_chunks.py
+```
+
+Tool 返回 `documents[]` 新增 `chunk_id`、`doc_id`；`id` 与 `chunk_id` 一致（兼容 citations）。
+
+## V4.0 工作流路由可观测
+
+`/api/chat` 与 `/api/chat/stream` 响应新增：
+
+| 字段 | 说明 |
+|------|------|
+| `routing_method` | `none` \| `keyword` \| `llm` \| `keyword_fallback` |
+| `routing_reason` | 中文理由（LLM 路由返回模型 reason；关键词路由说明命中词） |
+
+前端聊天气泡与右侧 Checkpoint 面板会展示路由信息。
 
 ## V3.3 多 Agent 协作链路
 

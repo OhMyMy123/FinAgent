@@ -1,10 +1,11 @@
-"""V3.6 — LLM 工作流意图分类路由（LLM 模式）"""
+"""V3.6/V4.0 — LLM 工作流意图分类路由 + 可观测 routing 字段"""
 
 from __future__ import annotations
 
 import json
 import logging
 import re
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import List, Optional
 
@@ -13,7 +14,12 @@ from langchain_openai import ChatOpenAI
 
 import app.config as config_mod
 from app.tracing import get_langchain_callbacks
-from app.workflows.registry import WorkflowDefinition, load_workflows, resolve_workflow_by_keywords
+from app.workflows.registry import (
+    WorkflowDefinition,
+    get_workflow,
+    load_workflows,
+    resolve_workflow_by_keywords,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +33,19 @@ ROUTER_SYSTEM = """你是 FinAgent 工作流路由分类器。
 4. 简单查账、余额、问候、与候选无关的问题 → null。
 5. 语义接近某条工作流描述时，即使未出现固定关键词也应选中该工作流。
 """
+
+
+@dataclass(frozen=True)
+class WorkflowRouteResult:
+    """V4.0 — 工作流路由结果（含可观测字段）。"""
+
+    workflow_id: Optional[str] = None
+    routing_method: str = "none"  # none | keyword | llm | keyword_fallback
+    routing_reason: str = ""
+
+    @property
+    def matched(self) -> bool:
+        return bool(self.workflow_id)
 
 
 @lru_cache(maxsize=1)
@@ -83,15 +102,55 @@ def _extract_json_object(text: str) -> Optional[dict]:
     return None
 
 
+def _keyword_hits(message: str, wf: WorkflowDefinition) -> List[str]:
+    text = message.strip()
+    hits: List[str] = []
+    for kw in wf.trigger_any:
+        if kw in text:
+            hits.append(kw)
+    for kw in wf.trigger_all:
+        if kw in text:
+            hits.append(kw)
+    for kw in wf.trigger_extra_any:
+        if kw in text:
+            hits.append(kw)
+    for pattern in wf.trigger_regex:
+        if re.search(pattern, text):
+            hits.append(f"regex:{pattern}")
+    return hits
+
+
+def _keyword_route(message: str, scene_id: str) -> WorkflowRouteResult:
+    wf_id = resolve_workflow_by_keywords(message, scene_id)
+    if not wf_id:
+        return WorkflowRouteResult(
+            workflow_id=None,
+            routing_method="none",
+            routing_reason="未匹配工作流关键词，走单 Agent",
+        )
+    wf = get_workflow(wf_id)
+    hits = _keyword_hits(message, wf) if wf else []
+    name = wf.name if wf else wf_id
+    hit_text = "、".join(hits[:5]) if hits else "规则组合"
+    return WorkflowRouteResult(
+        workflow_id=wf_id,
+        routing_method="keyword",
+        routing_reason=f"关键词匹配 {name}（{wf_id}），命中：{hit_text}",
+    )
+
+
 def classify_workflow_llm(
     message: str,
     scene_id: str,
     session_id: Optional[str] = None,
-) -> Optional[str]:
-    """LLM 意图分类；成功解析时返回 workflow_id 或 None（明确不走工作流）。"""
+) -> WorkflowRouteResult:
+    """LLM 意图分类；返回 workflow_id 与 reason。"""
     workflows = _workflows_for_scene(scene_id)
     if not workflows:
-        return None
+        return WorkflowRouteResult(
+            routing_method="none",
+            routing_reason="当前场景无候选工作流",
+        )
 
     valid_ids = {wf.id for wf in workflows}
     catalog = _build_catalog(workflows)
@@ -115,26 +174,55 @@ def classify_workflow_llm(
     if data is None:
         raise ValueError(f"无法解析路由 JSON: {content[:200]}")
 
+    reason = str(data.get("reason") or "").strip()
     raw_id = data.get("workflow_id")
     if raw_id is None or raw_id == "null" or raw_id == "":
-        return None
+        return WorkflowRouteResult(
+            workflow_id=None,
+            routing_method="llm",
+            routing_reason=reason or "LLM 判定为单 Agent 对话",
+        )
     wf_id = str(raw_id).strip()
     if wf_id not in valid_ids:
         raise ValueError(f"无效 workflow_id: {wf_id}")
-    return wf_id
+    wf = get_workflow(wf_id)
+    label = wf.name if wf else wf_id
+    return WorkflowRouteResult(
+        workflow_id=wf_id,
+        routing_method="llm",
+        routing_reason=reason or f"LLM 选中工作流 {label}（{wf_id}）",
+    )
 
 
 def resolve_workflow(
     message: str,
     scene_id: str,
     session_id: Optional[str] = None,
-) -> Optional[str]:
+) -> WorkflowRouteResult:
     """Mock 模式：关键词；LLM 模式：模型分类，失败时回退关键词。"""
     if config_mod.settings.use_mock_agent:
-        return resolve_workflow_by_keywords(message, scene_id)
+        return _keyword_route(message, scene_id)
 
     try:
         return classify_workflow_llm(message, scene_id, session_id)
     except Exception as exc:
         logger.warning("LLM 工作流路由失败，回退关键词: %s", exc)
-        return resolve_workflow_by_keywords(message, scene_id)
+        fallback = _keyword_route(message, scene_id)
+        if fallback.workflow_id:
+            return WorkflowRouteResult(
+                workflow_id=fallback.workflow_id,
+                routing_method="keyword_fallback",
+                routing_reason=f"LLM 路由失败，回退关键词：{fallback.routing_reason}",
+            )
+        return WorkflowRouteResult(
+            workflow_id=None,
+            routing_method="keyword_fallback",
+            routing_reason=f"LLM 路由失败（{exc}），未匹配工作流，走单 Agent",
+        )
+
+
+def apply_route_to_result(result: dict, route: WorkflowRouteResult) -> dict:
+    """V4.0 — 将路由可观测字段写入 Agent/工作流响应 dict。"""
+    result["routing_method"] = route.routing_method
+    result["routing_reason"] = route.routing_reason
+    return result

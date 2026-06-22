@@ -24,6 +24,9 @@ def isolate_test_env(monkeypatch, request):
     from app.workflows.runner import reset_workflow_graph
 
     reset_workflow_graph()
+    from app.rag.retriever import clear_rag_cache
+
+    clear_rag_cache()
 
 
 @pytest.fixture
@@ -55,6 +58,9 @@ def mock_mode(monkeypatch):
 
     reset_workflow_graph()
     reset_orchestrator_graph()
+    from app.rag.retriever import clear_rag_cache
+
+    clear_rag_cache()
     if hasattr(cc_mod, "_get_llm_agent"):
         cc_mod._get_llm_agent.cache_clear()
     if hasattr(teller_mod, "_get_llm_agent"):

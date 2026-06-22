@@ -82,6 +82,8 @@ export default function PlatformPanel({
   const workflowId = values.workflow_id as string | undefined;
   const agentsCompleted = values.agents_completed as string[] | undefined;
   const currentAgent = values.current_agent as string | undefined;
+  const routingMethod = values.routing_method as string | undefined;
+  const routingReason = values.routing_reason as string | undefined;
 
   return (
     <aside className="flex w-full shrink-0 flex-col gap-4 lg:sticky lg:top-0 lg:max-h-full lg:w-80 lg:self-start lg:overflow-y-auto">
@@ -201,6 +203,15 @@ export default function PlatformPanel({
               <dt className="text-slate-500">workflow</dt>
               <dd className="font-mono text-slate-700">{workflowId ?? "—"}</dd>
             </div>
+            {routingMethod && (
+              <div>
+                <dt className="text-slate-500">routing</dt>
+                <dd className="mt-0.5 text-violet-800">
+                  <span className="font-mono">{routingMethod}</span>
+                  {routingReason ? ` · ${routingReason}` : ""}
+                </dd>
+              </div>
+            )}
             <div className="flex justify-between gap-2">
               <dt className="text-slate-500">current_agent</dt>
               <dd className="font-mono text-slate-700">{currentAgent ?? "—"}</dd>

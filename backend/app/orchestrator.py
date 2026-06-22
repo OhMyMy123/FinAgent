@@ -14,7 +14,7 @@ from app.config import settings
 from app.guard import check_user_input, validate_scene_reply
 from app.scene_registry import get_scene, resolve_scene
 from app.schemas import ToolCallRecord
-from app.workflows.llm_router import resolve_workflow
+from app.workflows.llm_router import WorkflowRouteResult, apply_route_to_result, resolve_workflow
 from app.workflows.runner import astream_workflow_turn, run_workflow
 
 
@@ -26,6 +26,8 @@ class OrchestratorState(TypedDict, total=False):
     workflow_id: str
     workflow_name: str
     agents_used: list
+    routing_method: str
+    routing_reason: str
     reply: str
     tool_calls: list
     guard_passed: bool
@@ -51,6 +53,10 @@ def _turn_result_to_state(result: Dict[str, Any]) -> Dict[str, Any]:
         state["workflow_name"] = result["workflow_name"]
     if result.get("agents_used"):
         state["agents_used"] = result["agents_used"]
+    if result.get("routing_method"):
+        state["routing_method"] = result["routing_method"]
+    if result.get("routing_reason"):
+        state["routing_reason"] = result["routing_reason"]
     return state
 
 
@@ -107,14 +113,22 @@ def _input_intercept_result(
     }
 
 
-async def astream_turn(message: str, scene_id: str, session_id: str) -> AsyncIterator[Dict[str, Any]]:
+async def astream_turn(
+    message: str,
+    scene_id: str,
+    session_id: str,
+    route: Optional[WorkflowRouteResult] = None,
+) -> AsyncIterator[Dict[str, Any]]:
     scene = get_scene(scene_id)
     if scene is None:
         raise ValueError(f"未知场景: {scene_id}")
 
-    workflow_id = resolve_workflow(message, scene_id, session_id)
-    if workflow_id:
-        async for event in astream_workflow_turn(workflow_id, message, session_id):
+    if route is None:
+        route = resolve_workflow(message, scene_id, session_id)
+    if route.workflow_id:
+        async for event in astream_workflow_turn(route.workflow_id, message, session_id):
+            if event.get("type") == "done":
+                apply_route_to_result(event, route)
             yield event
         return
 
@@ -156,12 +170,14 @@ def _run_scene_node(state: OrchestratorState) -> OrchestratorState:
         )
 
     workflow_id = resolve_workflow(message, scene_id, sid)
-    if workflow_id:
-        result = run_workflow(workflow_id, message, sid)
+    if workflow_id.workflow_id:
+        result = run_workflow(workflow_id.workflow_id, message, sid)
+        apply_route_to_result(result, workflow_id)
         result = _apply_output_guard(message, scene_id, result)
         return _turn_result_to_state(result)
 
     result = dispatch_turn(scene_id, message, sid)
+    apply_route_to_result(result, workflow_id)
     result = _apply_output_guard(message, scene_id, result)
     return _turn_result_to_state(result)
 
@@ -215,6 +231,8 @@ def _persist_turn_checkpoint(
             "workflow_id": result.get("workflow_id"),
             "workflow_name": result.get("workflow_name"),
             "agents_used": result.get("agents_used") or [],
+            "routing_method": result.get("routing_method"),
+            "routing_reason": result.get("routing_reason"),
             "current_agent": result.get("current_agent"),
         },
         as_node="run_scene",
@@ -258,6 +276,8 @@ def run_orchestrator(
         "workflow_id": state.get("workflow_id"),
         "workflow_name": state.get("workflow_name"),
         "agents_used": state.get("agents_used") or [],
+        "routing_method": state.get("routing_method"),
+        "routing_reason": state.get("routing_reason"),
     }
 
 
@@ -311,14 +331,18 @@ async def aiter_agent_stream(
     yield {"type": "meta", "session_id": sid, "scene": resolved, "mode": mode}
     await asyncio.sleep(0)
 
+    route = resolve_workflow(message, resolved, sid)
+
     streamed_text = ""
     done_event: Optional[Dict[str, Any]] = None
 
-    async for event in astream_turn(message, resolved, sid):
+    async for event in astream_turn(message, resolved, sid, route=route):
         if event.get("type") == "token":
             streamed_text += event.get("content", "")
             yield event
         elif event.get("type") == "tool":
+            yield event
+        elif event.get("type") == "agent":
             yield event
         elif event.get("type") == "done":
             done_event = event
@@ -347,6 +371,8 @@ async def aiter_agent_stream(
         done_event["guard_passed"] = validation.passed
         done_event["guard_notes"] = validation.notes
         done_event["handoff"] = done_event.get("handoff", False) or validation.handoff
+        if not done_event.get("routing_method"):
+            apply_route_to_result(done_event, route)
         _persist_turn_checkpoint(
             sid,
             message,
@@ -363,6 +389,8 @@ async def aiter_agent_stream(
                 "workflow_id": done_event.get("workflow_id"),
                 "workflow_name": done_event.get("workflow_name"),
                 "agents_used": done_event.get("agents_used") or [],
+                "routing_method": done_event.get("routing_method"),
+                "routing_reason": done_event.get("routing_reason"),
             },
         )
         if done_event.get("workflow_id"):

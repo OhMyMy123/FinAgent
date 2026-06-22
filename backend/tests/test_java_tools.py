@@ -90,7 +90,7 @@ def test_health_reports_java_tool_backend(client):
     r = client.get("/api/health")
     assert r.status_code == 200
     data = r.json()
-    assert data["version"] == "3.6.0"
+    assert data["version"] == "4.1.1"
     assert data["java_tool_backend"] == "local"
     assert data.get("java_tool_base_url") in (None, "")
 

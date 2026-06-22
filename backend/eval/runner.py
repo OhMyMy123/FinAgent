@@ -38,6 +38,9 @@ def configure_mock_mode() -> None:
     reset_workflow_graph()
     clear_workflow_llm_cache()
     clear_workflow_router_llm_cache()
+    from app.rag.retriever import clear_rag_cache
+
+    clear_rag_cache()
     if hasattr(cc_mod, "_get_llm_agent"):
         cc_mod._get_llm_agent.cache_clear()
     if hasattr(teller_mod, "_get_llm_agent"):

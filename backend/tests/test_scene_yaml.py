@@ -33,6 +33,11 @@ def test_auto_route_teller_over_wealth_on_dual_record():
     assert resolve_scene(msg, "auto") == "teller"
 
 
+def test_auto_route_teller_cash_withdrawal_paraphrase():
+    reload_scenes()
+    assert resolve_scene("取现超过五万需要预约吗", "auto") == "teller"
+
+
 def test_wealth_plugin_mock(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("MOCK_AGENT", "true")

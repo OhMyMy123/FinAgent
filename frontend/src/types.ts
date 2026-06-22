@@ -20,6 +20,14 @@ export interface ChatResponse {
   handoff?: boolean;
   scene?: string;
   citations?: CitationRecord[];
+  workflow_id?: string;
+  workflow_name?: string;
+  agents_used?: string[];
+  routing_method?: string;
+  routing_reason?: string;
+  request_id?: string;
+  tools_used?: string[];
+  guard_violations?: string[];
 }
 
 export interface ChatMessage {
@@ -35,6 +43,9 @@ export interface ChatMessage {
   citations?: CitationRecord[];
   agents_used?: string[];
   workflow_name?: string;
+  workflow_id?: string;
+  routing_method?: string;
+  routing_reason?: string;
   streaming?: boolean;
 }
 
@@ -77,6 +88,9 @@ export interface HealthResponse {
   api_key_required?: boolean;
   workflow_count?: number;
   java_tool_backend?: string;
+  rag_backend?: string;
+  rag_chunk_count?: number;
+  rag_vector_ready?: boolean;
 }
 
 export type SceneMode = "auto" | string;
@@ -98,6 +112,8 @@ export interface StreamEvent {
   workflow_id?: string;
   workflow_name?: string;
   agents_used?: string[];
+  routing_method?: string;
+  routing_reason?: string;
   agent?: string;
   agents?: string[];
 }

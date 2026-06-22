@@ -12,6 +12,8 @@ import app.config as config_mod
 from app.orchestrator import get_orchestrator_checkpoint
 from app.platform import build_platform_chat_response, new_request_id
 from app.scene_registry import list_scene_summaries, load_scenes
+from app.rag.retriever import chunk_count as rag_chunk_count
+from app.rag.retriever import vector_index_ready
 from app.workflows import list_workflow_summaries, load_workflows, workflow_count
 from app.schemas import (
     BatchChatRequest,
@@ -32,7 +34,7 @@ from app.session_store import clear_session, get_session_detail, list_sessions
 app = FastAPI(
     title="FinAgent API",
     description=(
-        "金融智能客服 Agent — V3.6 LLM 工作流路由 + V3.5 YAML 插件化\n\n"
+        "金融智能客服 Agent — V4.1.1 柜员 RAG 向量检索 + V4.0 路由可观测\n\n"
         "## 鉴权\n"
         "配置环境变量 `FINAGENT_API_KEY` 后，除 `/api/health` 外需在请求头携带：\n"
         "`Authorization: Bearer <your-api-key>`\n\n"
@@ -44,7 +46,7 @@ app = FastAPI(
         "| 404 | session_not_found | 会话不存在 |\n"
         "| 422 | validation_error | 请求体校验失败 |\n"
     ),
-    version="3.6.0",
+    version="4.1.1",
     openapi_tags=[
         {"name": "system", "description": "健康检查"},
         {"name": "chat", "description": "对话（同步 / 流式 / 批量）"},
@@ -102,6 +104,9 @@ def health():
         java_tool_backend=java_backend,
         java_tool_base_url=config_mod.settings.java_tool_base_url if java_enabled else None,
         workflow_count=workflow_count(),
+        rag_backend=config_mod.settings.rag_backend,
+        rag_chunk_count=rag_chunk_count(),
+        rag_vector_ready=vector_index_ready(),
     )
 
 
@@ -182,6 +187,8 @@ async def chat_stream(body: ChatRequest):
                     "workflow_id": event.get("workflow_id"),
                     "workflow_name": event.get("workflow_name"),
                     "agents_used": event.get("agents_used") or [],
+                    "routing_method": event.get("routing_method"),
+                    "routing_reason": event.get("routing_reason"),
                 }
                 enriched = build_platform_chat_response(raw, request_id)
                 event = {**event, **enriched}
