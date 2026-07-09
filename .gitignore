@@ -5,6 +5,17 @@ __pycache__/
 venv/
 backend/.env
 backend/eval-reports/
+backend/app/data/chroma_teller/
+backend/app/data/chroma_teller_scale/
+
+# V5.0 — 本地下载的原始语料（体积大，不提交）
+backend/app/data/corpus/raw/**/*.pdf
+backend/app/data/corpus/raw/**/*.doc
+backend/app/data/corpus/raw/**/*.docx
+backend/app/data/corpus/raw/**/*.html
+backend/app/data/corpus/raw/**/*.htm
+backend/app/data/corpus/manifest.json
+backend/app/data/corpus/extracted/
 scripts/run/
 java-tools/target/
 

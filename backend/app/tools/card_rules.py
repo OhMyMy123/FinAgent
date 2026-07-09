@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 import app.config as config_mod
+from app.tools.access_gate import require_tool_access
 
 _LOCAL_RULES = {
     "due_date_change": {
@@ -33,8 +34,16 @@ def _local_query_card_rules(rule_type: str = "due_date_change") -> Dict[str, Any
 
 def query_card_rules(rule_type: str = "due_date_change") -> Dict[str, Any]:
     """查询信用卡业务规则。"""
+    denied = require_tool_access("query_card_rules")
+    if denied:
+        return denied
     if config_mod.settings.java_tools_enabled:
         from app.tools.bill_client import fetch_card_rules
 
-        return fetch_card_rules(rule_type)
-    return _local_query_card_rules(rule_type)
+        result = fetch_card_rules(rule_type)
+    else:
+        result = _local_query_card_rules(rule_type)
+    from app.audit.recorder import record_tool_invoke
+
+    record_tool_invoke("query_card_rules", {"rule_type": rule_type})
+    return result

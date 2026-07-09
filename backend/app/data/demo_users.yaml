@@ -1,0 +1,19 @@
+# V4.2 — Demo 用户（生产环境应接 IdP / 用户库）
+users:
+  - user_id: customer_001
+    username: customer
+    password: customer123
+    role: customer
+    display_name: 信用卡客户
+
+  - user_id: teller_001
+    username: teller
+    password: teller123
+    role: teller
+    display_name: 网点柜员
+
+  - user_id: admin_001
+    username: admin
+    password: admin123
+    role: admin
+    display_name: 系统管理员

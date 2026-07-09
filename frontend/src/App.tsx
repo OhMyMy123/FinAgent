@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { fetchHealth, fetchScenes, sendChatStream } from "./api";
+import { confirmChat, fetchHealth, fetchScenes, sendChatStream } from "./api";
 import PlatformPanel from "./PlatformPanel";
 import type {
   ChatMessage,
   CitationRecord,
   HealthResponse,
+  PendingActionRecord,
   SceneMode,
   SceneSummary,
   ToolCallRecord,
@@ -38,7 +39,7 @@ export default function ChatPage() {
       id: "welcome",
       role: "assistant",
       content:
-        "您好，我是 FinAgent V4.1.1。柜员 RAG 支持 keyword / vector 检索；支持工作流路由可观测。右侧面板可查看工作流、Checkpoint 与 API Token。",
+        "您好，我是 FinAgent V4.5。支持 Guard 人工确认（HITL）+ 转人工工单 + JWT 鉴权 + 审计日志。高风险操作需您在对话中点击确认。",
     },
   ]);
   const [input, setInput] = useState("");
@@ -124,6 +125,9 @@ export default function ChatPage() {
     let workflowName = "";
     let routingMethod = "";
     let routingReason = "";
+    let awaitingConfirmation = false;
+    let pendingAction: PendingActionRecord | null = null;
+    let handoffTicketId = "";
 
     try {
       const meta = await sendChatStream(trimmed, sessionId, scene, (event) => {
@@ -139,6 +143,8 @@ export default function ChatPage() {
               name: event.name ?? "",
               args: event.args ?? {},
               result_summary: event.result_summary ?? "",
+              rag_meta: event.rag_meta,
+              denied: event.denied,
             },
           ];
         }
@@ -169,6 +175,9 @@ export default function ChatPage() {
           workflowName = event.workflow_name ?? "";
           routingMethod = event.routing_method ?? "";
           routingReason = event.routing_reason ?? "";
+          awaitingConfirmation = event.awaiting_confirmation ?? false;
+          pendingAction = event.pending_action ?? null;
+          handoffTicketId = event.handoff_ticket_id ?? "";
           if (event.tool_calls?.length) toolCalls = event.tool_calls;
           if (event.reply) streamed = event.reply;
         }
@@ -192,6 +201,9 @@ export default function ChatPage() {
                 workflow_name: workflowName,
                 routing_method: routingMethod,
                 routing_reason: routingReason,
+                awaiting_confirmation: awaitingConfirmation,
+                pending_action: pendingAction,
+                handoff_ticket_id: handoffTicketId || undefined,
                 streaming: false,
               }
             : m
@@ -201,6 +213,34 @@ export default function ChatPage() {
     } catch (e) {
       setMessages((prev) => prev.filter((m) => m.id !== assistantId));
       setError(e instanceof Error ? e.message : "发送失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleHitlConfirm(pending: PendingActionRecord, approved: boolean) {
+    if (!sessionId || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await confirmChat(sessionId, pending.confirmation_id, approved);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: uid(),
+          role: "assistant",
+          content: result.reply,
+          tool_calls: result.tool_calls,
+          guard_passed: result.guard_passed,
+          guard_notes: result.guard_notes,
+          scene: result.scene,
+          mode: result.mode,
+          awaiting_confirmation: false,
+        },
+      ]);
+      setPlatformRefresh((n) => n + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "确认失败");
     } finally {
       setLoading(false);
     }
@@ -310,11 +350,26 @@ export default function ChatPage() {
                   {msg.citations && msg.citations.length > 0 && (
                     <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-800">
                       <div className="font-medium">RAG 引用</div>
-                      <ul className="mt-1 list-inside list-disc">
+                      <ul className="mt-1 space-y-2">
                         {msg.citations.map((c) => (
-                          <li key={c.id}>
-                            {c.title}
-                            {c.category ? ` · ${c.category}` : ""}
+                          <li key={c.chunk_id || c.id} className="rounded bg-white/60 p-1.5">
+                            <div>
+                              <span className="font-medium">{c.title}</span>
+                              {c.category ? ` · ${c.category}` : ""}
+                            </div>
+                            {(c.chunk_id || c.retrieval_method || c.score != null) && (
+                              <div className="mt-0.5 font-mono text-[11px] text-emerald-700">
+                                {c.chunk_id ? `chunk=${c.chunk_id}` : ""}
+                                {c.doc_id ? ` · doc=${c.doc_id}` : ""}
+                                {c.retrieval_method ? ` · ${c.retrieval_method}` : ""}
+                                {c.score != null
+                                  ? ` · score=${typeof c.score === "number" ? c.score.toFixed(2) : c.score}`
+                                  : ""}
+                              </div>
+                            )}
+                            {c.snippet && (
+                              <div className="mt-0.5 text-emerald-700">{c.snippet}</div>
+                            )}
                           </li>
                         ))}
                       </ul>
@@ -328,19 +383,72 @@ export default function ChatPage() {
                           <span className="ml-2 text-amber-600">· Guard 已修正</span>
                         )}
                         {msg.handoff && (
-                          <span className="ml-2 text-blue-600">· 建议转人工</span>
+                          <span className="ml-2 text-blue-600">
+                            · 建议转人工
+                            {msg.handoff_ticket_id ? `（工单 ${msg.handoff_ticket_id}）` : ""}
+                          </span>
                         )}
                       </summary>
                       <ul className="mt-2 space-y-2">
                         {msg.tool_calls.map((tc, i) => (
                           <li key={i} className="rounded bg-slate-50 p-2">
-                            <div className="font-mono text-brand-600">{tc.name}</div>
+                            <div className="font-mono text-brand-600">
+                              {tc.name}
+                              {tc.denied && (
+                                <span className="ml-2 text-red-600">· Tool ACL 已拒绝</span>
+                              )}
+                              {tc.pending && (
+                                <span className="ml-2 text-orange-600">· HITL 待确认</span>
+                              )}
+                            </div>
                             <div className="mt-1 text-slate-500">{JSON.stringify(tc.args)}</div>
                             <div className="mt-1">{tc.result_summary}</div>
+                            {tc.rag_meta && (
+                              <div className="mt-1 font-mono text-[11px] text-slate-500">
+                                backend={tc.rag_meta.rag_backend || "?"}
+                                {tc.rag_meta.retrieval_method
+                                  ? ` · method=${tc.rag_meta.retrieval_method}`
+                                  : ""}
+                                {tc.rag_meta.rerank_applied ? " · rerank=on" : ""}
+                                {tc.rag_meta.top_chunk_ids?.length
+                                  ? ` · chunks=${tc.rag_meta.top_chunk_ids.join(", ")}`
+                                  : ""}
+                              </div>
+                            )}
                           </li>
                         ))}
                       </ul>
                     </details>
+                  )}
+                  {msg.awaiting_confirmation && msg.pending_action && !msg.streaming && (
+                    <div className="mt-3 rounded-lg border border-orange-200 bg-orange-50 p-3">
+                      <div className="text-xs font-medium text-orange-900">V4.5 待确认操作</div>
+                      <p className="mt-1 whitespace-pre-wrap text-sm text-orange-900">
+                        {msg.pending_action.message || msg.pending_action.tool_name}
+                      </p>
+                      <p className="mt-1 font-mono text-[11px] text-orange-800">
+                        {msg.pending_action.tool_name} ·{" "}
+                        {JSON.stringify(msg.pending_action.args)}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleHitlConfirm(msg.pending_action!, true)}
+                          className="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-700 disabled:opacity-50"
+                        >
+                          确认执行
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleHitlConfirm(msg.pending_action!, false)}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>

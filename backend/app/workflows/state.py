@@ -23,3 +23,5 @@ class WorkflowGraphState(TypedDict, total=False):
     handoff: bool
     mode: str
     citations: list
+    awaiting_confirmation: bool
+    pending_action: dict

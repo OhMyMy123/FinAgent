@@ -72,21 +72,89 @@ def touch_session(
     *,
     scene: Optional[str] = None,
     message_count: Optional[int] = None,
+    user_id: Optional[str] = None,
 ) -> None:
     now = _now_iso()
     meta = _session_meta.setdefault(
         session_id,
-        {"created_at": now, "updated_at": now, "message_count": 0, "last_scene": None},
+        {"created_at": now, "updated_at": now, "message_count": 0, "last_scene": None, "user_id": None},
     )
     if meta.get("created_at") is None:
         meta["created_at"] = now
     meta["updated_at"] = now
     if scene:
         meta["last_scene"] = scene
+    if user_id:
+        meta["user_id"] = user_id
     if message_count is not None:
         meta["message_count"] = message_count
     elif session_id in _sessions:
         meta["message_count"] = len(_sessions[session_id])
+
+
+def get_session_user_id(session_id: str) -> Optional[str]:
+    meta = _session_meta.get(session_id)
+    if meta:
+        return meta.get("user_id")
+    return None
+
+
+def user_can_access_session(session_id: str, user_id: str, *, is_admin: bool = False) -> bool:
+    owner = get_session_user_id(session_id)
+    if owner is None:
+        return True
+    if is_admin:
+        return True
+    return owner == user_id
+
+
+def list_sessions(user_id: Optional[str] = None, *, is_admin: bool = False) -> List[Dict[str, Any]]:
+    ids = set(_sessions.keys()) | set(_session_meta.keys())
+    summaries: List[Dict[str, Any]] = []
+    for sid in sorted(ids):
+        meta = _session_meta.get(sid, {})
+        owner = meta.get("user_id")
+        if user_id and not is_admin:
+            if owner is not None and owner != user_id:
+                continue
+        summaries.append(
+            {
+                "session_id": sid,
+                "message_count": meta.get("message_count", len(_sessions.get(sid, []))),
+                "last_scene": meta.get("last_scene"),
+                "created_at": meta.get("created_at"),
+                "updated_at": meta.get("updated_at"),
+                "user_id": owner,
+            }
+        )
+    return summaries
+
+
+def get_session_detail(
+    session_id: str,
+    *,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+) -> Optional[Dict[str, Any]]:
+    if not session_exists(session_id):
+        return None
+    if user_id and not user_can_access_session(session_id, user_id, is_admin=is_admin):
+        return None
+
+    messages = get_history(session_id)
+    meta = _session_meta.get(session_id, {})
+    return {
+        "session_id": session_id,
+        "message_count": len(messages) if messages else int(meta.get("message_count") or 0),
+        "last_scene": meta.get("last_scene"),
+        "created_at": meta.get("created_at"),
+        "updated_at": meta.get("updated_at"),
+        "user_id": meta.get("user_id"),
+        "messages": [
+            {"role": _message_role(m), "content": _message_content(m)}
+            for m in messages
+        ],
+    }
 
 
 def clear_session(session_id: str) -> None:
@@ -109,39 +177,3 @@ def session_exists(session_id: str) -> bool:
     if session_id in _sessions or session_id in _session_meta:
         return True
     return redis_load(session_id) is not None
-
-
-def list_sessions() -> List[Dict[str, Any]]:
-    ids = set(_sessions.keys()) | set(_session_meta.keys())
-    summaries: List[Dict[str, Any]] = []
-    for sid in sorted(ids):
-        meta = _session_meta.get(sid, {})
-        summaries.append(
-            {
-                "session_id": sid,
-                "message_count": meta.get("message_count", len(_sessions.get(sid, []))),
-                "last_scene": meta.get("last_scene"),
-                "created_at": meta.get("created_at"),
-                "updated_at": meta.get("updated_at"),
-            }
-        )
-    return summaries
-
-
-def get_session_detail(session_id: str) -> Optional[Dict[str, Any]]:
-    if not session_exists(session_id):
-        return None
-
-    messages = get_history(session_id)
-    meta = _session_meta.get(session_id, {})
-    return {
-        "session_id": session_id,
-        "message_count": len(messages) if messages else int(meta.get("message_count") or 0),
-        "last_scene": meta.get("last_scene"),
-        "created_at": meta.get("created_at"),
-        "updated_at": meta.get("updated_at"),
-        "messages": [
-            {"role": _message_role(m), "content": _message_content(m)}
-            for m in messages
-        ],
-    }

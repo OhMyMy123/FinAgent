@@ -9,6 +9,7 @@ from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 
 from app.config import settings
+from app.hitl.gate import is_hitl_pending
 from app.scene_registry import SceneDefinition, match_mock_rule
 from app.schemas import ToolCallRecord
 from app.session_store import append_turn_history
@@ -74,6 +75,44 @@ def _run_mock_plugin(scene: SceneDefinition, message: str) -> Dict[str, Any]:
     if "query" not in args:
         args["query"] = message
     data = invoke_tool(rule.tool, args)
+    if data.get("code") == "tool_forbidden":
+        err = str(data.get("error") or "Tool 无权限")
+        return {
+            "reply": f"{err}\n\n{scene.disclaimer}",
+            "tool_calls": [
+                ToolCallRecord(
+                    name=rule.tool,
+                    args=args,
+                    result_summary=err,
+                    denied=True,
+                )
+            ],
+            "guard_passed": False,
+            "guard_notes": "Tool ACL 拒绝调用",
+            "mode": "mock",
+            "citations": [],
+            "handoff": False,
+        }
+    if is_hitl_pending(data):
+        pending = data.get("pending_action") or {}
+        return {
+            "reply": str(data.get("message") or "该操作需您确认后才会执行。"),
+            "tool_calls": [
+                ToolCallRecord(
+                    name=rule.tool,
+                    args=args,
+                    result_summary="待用户确认",
+                    pending=True,
+                )
+            ],
+            "guard_passed": True,
+            "guard_notes": "HITL 待确认",
+            "mode": "mock",
+            "citations": [],
+            "handoff": False,
+            "awaiting_confirmation": True,
+            "pending_action": pending,
+        }
     raw = json.dumps(data, ensure_ascii=False)
     tool_calls = [
         ToolCallRecord(
@@ -177,6 +216,7 @@ async def astream_plugin_turn(
             "name": tc.name,
             "args": tc.args,
             "result_summary": tc.result_summary,
+            "denied": tc.denied,
         }
     async for token in emit_text_tokens(result["reply"], chunk_size=2, delay_seconds=0.03):
         yield token
@@ -188,6 +228,9 @@ async def astream_plugin_turn(
         "guard_passed": result["guard_passed"],
         "guard_notes": result["guard_notes"],
         "handoff": result.get("handoff", False),
+        "awaiting_confirmation": result.get("awaiting_confirmation", False),
+        "pending_action": result.get("pending_action"),
+        "handoff_ticket_id": result.get("handoff_ticket_id"),
         "citations": result.get("citations", []),
         "tool_calls": [tc.model_dump() for tc in result["tool_calls"]],
         "reply": result["reply"],

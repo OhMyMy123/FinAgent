@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 import app.config as config_mod
+from app.tools.access_gate import require_tool_access
 
 
 def _local_calculate_installment(
@@ -39,8 +40,19 @@ def calculate_installment(
     annual_fee_rate: float = 0.072,
 ) -> Dict[str, Any]:
     """计算信用卡分期方案（等额本息近似）。"""
+    denied = require_tool_access("calculate_installment")
+    if denied:
+        return denied
     if config_mod.settings.java_tools_enabled:
         from app.tools.bill_client import fetch_calculate_installment
 
-        return fetch_calculate_installment(amount, periods, annual_fee_rate)
-    return _local_calculate_installment(amount, periods, annual_fee_rate)
+        result = fetch_calculate_installment(amount, periods, annual_fee_rate)
+    else:
+        result = _local_calculate_installment(amount, periods, annual_fee_rate)
+    from app.audit.recorder import record_tool_invoke
+
+    record_tool_invoke(
+        "calculate_installment",
+        {"amount": amount, "periods": periods, "annual_fee_rate": annual_fee_rate},
+    )
+    return result

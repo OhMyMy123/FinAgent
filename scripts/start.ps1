@@ -134,6 +134,11 @@ try {
         Remove-Item Env:JAVA_TOOL_BASE_URL -ErrorAction SilentlyContinue
     }
 
+    Remove-Item Env:MOCK_AGENT -ErrorAction SilentlyContinue
+    if (-not $env:OPENAI_API_KEY) {
+        Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue
+    }
+
     Start-LoggedProcess -Name "backend" `
         -FilePath $python `
         -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "$BackendPort") `

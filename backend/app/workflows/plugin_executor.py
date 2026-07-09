@@ -6,6 +6,7 @@ import json
 from typing import Any, Dict, List
 
 import app.config as config_mod
+from app.hitl.gate import is_hitl_pending
 from app.schemas import ToolCallRecord
 from app.tools.registry import invoke_tool
 from app.workflows.context import (
@@ -22,6 +23,16 @@ from app.workflows.workflow_llm import run_llm_agent_step_with_prompt
 
 
 def _tool_record(name: str, args: Dict[str, Any], data: Dict[str, Any]) -> ToolCallRecord:
+    if is_hitl_pending(data):
+        return ToolCallRecord(
+            name=name,
+            args=args,
+            result_summary="待用户确认",
+            pending=True,
+        )
+    if data.get("code") == "tool_forbidden":
+        summary = str(data.get("error") or "Tool 无权限")
+        return ToolCallRecord(name=name, args=args, result_summary=summary, denied=True)
     summary = data.get("message") or data.get("error") or json.dumps(data, ensure_ascii=False)[:120]
     if name == "get_bill_summary" and "total_amount" in data:
         summary = f"{data.get('month')} 账单 {data['total_amount']} 元"
@@ -121,6 +132,19 @@ def execute_agent_plugin(
         args = _resolve_args(step.args, template_ctx)
         data = invoke_tool(step.tool, args)
         tool_calls = _append_tools({"tool_calls": tool_calls}, _tool_record(step.tool, args, data))
+        if is_hitl_pending(data):
+            pending = data.get("pending_action") or {}
+            reply = str(data.get("message") or "该操作需您确认后才会执行。")
+            return _base_patch(
+                state,
+                agent_id,
+                tool_calls=tool_calls,
+                facts=facts,
+                reply=reply,
+                awaiting_confirmation=True,
+                pending_action=pending,
+                mode=state.get("mode") or ("mock" if config_mod.settings.use_mock_agent else "llm"),
+            )
         if step.save_as:
             facts[step.save_as] = data
             template_ctx[step.save_as] = data

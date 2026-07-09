@@ -1,4 +1,4 @@
-# FinAgent — 金融智能客服全栈 Demo (V4.1.1)
+# FinAgent — 金融智能客服全栈 Demo (V4.5.0)
 
 Monorepo 全栈项目：**Python AI 后端 + React 前端 + Java Tool 服务**。
 
@@ -13,7 +13,16 @@ Monorepo 全栈项目：**Python AI 后端 + React 前端 + Java Tool 服务**�
 - **V3.6**：**LLM 工作流路由** — LLM 模式语义选路，失败回退关键词
 - **V4.0**：**路由可观测** — `routing_method`、`routing_reason`
 - **V4.1.0**：**柜员 RAG Chunk 化** — chunk 索引 + 模块化 RAG + keyword 检索
-- **V4.1.1**：**向量 RAG** — OpenAI Embedding + 内存 JSON 索引 + cosine 检索（Chroma → V4.1.2）
+- **V4.1.2**：**Hybrid RAG + Chroma 持久化** — keyword+vector RRF 融合、增强 fallback
+- **V4.1.3**：**Chunk 级引用** — API/前端展示 `chunk_id`、`retrieval_method`、`score`、`snippet`
+- **V4.1.4**：**Eval 2.0（paraphrase）** — RAG 换说法回归 + Recall@K + Agent E2E
+- **V4.1.5**：**Rerank 精排** — heuristic rerank + Precision@1 / MRR@K
+- **V4.1.6**：**Grounding Guard** — 回复锚定检索 chunk、硬性表述校验、安全回退
+- **V4.1.7**：**Recall 基线** — keyword / hybrid / rerank 对比报告 + V4.1.x 文档收口
+- **V4.2.0**：**用户级 JWT 鉴权** — 登录、角色、会话隔离、场景粗粒度门禁
+- **V4.3.0**：**Tool 权限隔离** — 角色 → Tool 白名单、统一入口校验、前端展示可用 Tool
+- **V4.4.0**：**审计日志** — 登录/对话/ACL/Tool 调用写入 SQLite，admin 查询 API + 前端面板
+- **V4.5.0**：**Guard HITL** — 高风险 Tool 二次确认、转人工自动工单、前端确认卡片
 
 > 未来规划见 [ROADMAP.md](ROADMAP.md)
 
@@ -128,7 +137,333 @@ OpenAPI 文档：http://127.0.0.1:8000/docs
 - **V4.0**：路由可观测 ✅
 - **V4.1.0**：柜员 RAG chunk 化 ✅
 - **V4.1.1**：向量 RAG（JSON 索引 + cosine）✅
-- **V4.1.2+**：Hybrid / Chroma 持久化…（规划中）
+- **V4.1.2**：Hybrid RAG + Chroma 持久化 ✅
+- **V4.1.3**：Chunk 级 citations（API + UI + Tool 摘要）✅
+- **V4.1.4**：Eval 2.0 paraphrase（RAG Recall@K + Agent E2E）✅
+- **V4.1.5**：Rerank 精排（heuristic + Precision@1）✅
+- **V4.1.6**：Grounding Guard（回复锚定 chunk + 硬性表述校验）✅
+- **V4.1.7**：Recall 基线 + V4.1.x 文档收口 ✅
+- **V4.3.0**：Tool 权限隔离 ✅
+- **V4.4.0**：审计日志 ✅
+- **V4.5.0**：Guard HITL ✅
+
+## V4.5 Guard & Human-in-the-loop
+
+```
+invoke_tool(name, args)
+    → requires_confirmation? → 存 pending + 返回 awaiting_confirmation
+    → POST /api/chat/confirm { approved: true/false }
+    → approved → invoke_tool(..., skip_hitl=True) → 执行 Tool
+
+check_user_input handoff
+    → enrich_handoff_response → create_service_ticket(skip_hitl) → handoff_ticket_id
+```
+
+| 配置 | 路径 |
+|------|------|
+| HITL 规则 | `backend/app/data/hitl_rules.yaml` |
+| 拦截入口 | `backend/app/tools/registry.py` → `invoke_tool` |
+| 确认 API | `POST /api/chat/confirm` |
+
+## V4.4 审计日志
+
+```
+JWT 登录 / 对话 API
+    → set_audit_context(request_id, user, session_id, scene)
+    → assert_route_access → record_acl_scene_denied（403）
+    → require_tool_access → record_tool_denied（拒绝）
+    → Tool 成功 → record_tool_invoke
+    → 对话结束 → record_chat_request + record_chat_response
+    → SQLite append-only（backend/app/data/audit/events.db）
+    → GET /api/audit/events（仅 admin）
+```
+
+| 环境变量 | 说明 |
+|----------|------|
+| `AUDIT_ENABLED` | 默认 `true`，设为 `false` 关闭写入 |
+| `AUDIT_DB_PATH` | 可选，自定义 SQLite 路径 |
+
+| 事件类型 | 触发点 |
+|----------|--------|
+| `auth.login` | 登录成功/失败 |
+| `chat.request` / `chat.response` | 同步/流式/批量对话 |
+| `acl.scene_denied` | 场景 ACL 403 |
+| `acl.session_denied` | 会话 ACL 403 |
+| `acl.tool_denied` | Tool ACL 拒绝 |
+| `tool.invoke` | Tool 成功调用 |
+
+## V4.3 Tool 权限隔离
+
+```
+POST /api/auth/login → JWT
+        │
+        ▼
+require_auth() → _tool_acl_context(user)  [ContextVar]
+        │
+        ▼
+invoke_tool / get_bill_summary / search_teller_knowledge …
+        │
+        ▼
+require_tool_access(tool_name)  ← app/data/tool_acl.yaml
+        │
+        ├─ allow → 正常返回 Tool 数据
+        └─ deny  → { code: tool_forbidden, denied: true }
+```
+
+| 组件 | 路径 |
+|------|------|
+| Tool 白名单 | `backend/app/data/tool_acl.yaml` |
+| ACL 逻辑 | `backend/app/user_auth/tool_access.py` |
+| 请求上下文 | `backend/app/user_auth/tool_context.py` |
+| Tool 入口校验 | `backend/app/tools/access_gate.py` |
+| 查询可用 Tool | `GET /api/auth/tools` |
+
+| 角色 | 可调用 Tool（摘要） |
+|------|---------------------|
+| customer | 账单/交易/分期/规则/工单 |
+| teller | 柜员知识库/规则/工单 |
+| admin | 全部 |
+
+## V4.2 用户级 JWT 鉴权
+
+```
+POST /api/auth/login { username, password }
+        │
+        ▼
+jwt_tokens.create_access_token() → Bearer JWT
+        │
+        ▼
+require_auth() 解析 user_id / role
+        │
+        ├─► assert_scene_access() — 角色 → 场景
+        ├─► _ensure_session_access() — 会话归属校验
+        └─► run_agent(..., user_id) → touch_session(user_id)
+```
+
+| 组件 | 路径 |
+|------|------|
+| Demo 用户 | `backend/app/data/demo_users.yaml` |
+| JWT | `backend/app/user_auth/jwt_tokens.py` |
+| 鉴权 Depends | `backend/app/user_auth/deps.py` |
+| 场景门禁 | `backend/app/user_auth/scene_access.py` |
+| 会话隔离 | `backend/app/session_store.py` |
+
+Demo 账号（启用 JWT 后）：
+
+| 用户名 | 密码 | 角色 | 可访问场景 |
+|--------|------|------|------------|
+| customer | customer123 | customer | credit_card, auto |
+| teller | teller123 | teller | teller, auto |
+| admin | admin123 | admin | 全部 |
+
+```env
+JWT_SECRET=your-secret
+AUTH_MODE=jwt
+JWT_EXPIRE_MINUTES=480
+# 可与 FINAGENT_API_KEY 并存（jwt+api_key 模式）
+```
+
+## V4.1 柜员 RAG 全链路（V4.1.0 → V4.1.7）
+
+```
+teller_kb.json
+    │ build_teller_chunks.py
+    ▼
+teller_kb_chunks.json (+ embeddings / Chroma)
+    │
+    ▼
+search_knowledge (keyword | vector | hybrid + rerank)
+    │
+    ▼
+search_teller_knowledge Tool → citations + rag_meta
+    │
+    ▼
+teller Agent 生成回复
+    │
+    ▼
+validate_scene_reply (citation + Grounding Guard)
+    │
+    ▼
+API / 前端展示 chunk 引用 + guard_notes
+```
+
+| 模块 | 路径 |
+|------|------|
+| Chunk / 索引 | `app/rag/chunker.py`, `scripts/build_teller_chunks.py` |
+| 检索门面 | `app/rag/retriever.py` |
+| Hybrid / Vector | `app/rag/hybrid_retriever.py`, `vector_retriever.py` |
+| Rerank | `app/rag/reranker.py` |
+| Citations | `app/rag/citations.py` |
+| Grounding | `app/rag/grounding_guard.py` |
+| Eval 2.0 | `eval/rag_eval.py`, `eval/rag_paraphrase_cases.yaml` |
+| Recall 基线 | `eval/rag_baseline.py` |
+
+### Eval 命令
+
+```powershell
+cd backend
+# 仅 RAG paraphrase（不依赖 Java Tool）
+.\venv\Scripts\python.exe -m eval.run_eval --suite rag -o eval-reports
+
+# Recall 基线对比（4 种 backend 配置）
+.\venv\Scripts\python.exe -m eval.run_eval --suite baseline -o eval-reports
+
+# Golden + RAG 全量（Golden 信用卡用例需 Java Tool 或去掉 JAVA_TOOL_BASE_URL）
+.\venv\Scripts\python.exe -m eval.run_eval --suite full -o eval-reports
+```
+
+## V4.1.7 Recall 基线
+
+对 `rag_paraphrase_cases.yaml` 中 12 条 query，分别跑 4 种配置并输出对比表：
+
+| Profile | RAG_BACKEND | RERANK |
+|---------|-------------|--------|
+| Keyword only | keyword | off |
+| Keyword + Rerank | keyword | on |
+| Hybrid | hybrid | off |
+| Hybrid + Rerank（推荐） | hybrid | on |
+
+指标：**Recall@K pass rate、Precision@1、MRR@K、平均延迟**。报告：`eval-reports/rag_baseline.json` / `rag_baseline.md`。
+
+## V4.1.6 Grounding Guard
+
+```
+search_knowledge → citations + rag_meta.top_documents
+        │
+        ▼
+teller Agent 生成回复
+        │
+        ▼
+guard.py validate_scene_reply()
+        │
+        ▼
+grounding_guard.validate_rag_grounding()
+  · citation chunk 对齐
+  · 回复/语料重叠率
+  · 硬性数值/天数表述校验
+        │
+        ▼
+不通过 → build_grounded_teller_reply() 安全回退
+```
+
+| 组件 | 路径 |
+|------|------|
+| Grounding 引擎 | `backend/app/rag/grounding_guard.py` |
+| Guard 接入 | `backend/app/guard.py` → `validate_scene_reply()` |
+| 规则 | `backend/app/guard_rules.yaml` → `require_grounding` |
+| 配置 | `RAG_GROUNDING_ENABLED`, `RAG_GROUNDING_MIN_OVERLAP` |
+
+```env
+RAG_GROUNDING_ENABLED=true
+RAG_GROUNDING_MIN_OVERLAP=0.08
+```
+
+## V4.1.5 Rerank 精排
+
+```
+召回 (keyword/vector/hybrid, candidate_k=6)
+        │
+        ▼
+reranker.py (heuristic 规则精排)
+        │
+        ▼
+Top-K + retrieval_method=*_rerank
+```
+
+| 组件 | 路径 |
+|------|------|
+| Rerank 引擎 | `backend/app/rag/reranker.py` |
+| 检索接入 | `backend/app/rag/retriever.py` → `_finalize_search_result()` |
+| 配置 | `RAG_RERANK_ENABLED`, `RAG_RERANK_PROVIDER`, `RAG_RERANK_CANDIDATE_K` |
+
+```env
+RAG_RERANK_ENABLED=true
+RAG_RERANK_PROVIDER=heuristic
+RAG_RERANK_CANDIDATE_K=6
+```
+
+## V4.1.4 Eval 2.0（Paraphrase）
+
+```
+rag_paraphrase_cases.yaml（意图组 × 多种问法）
+        │
+        ├── retrieval 层：search_teller_knowledge → Recall@K
+        └── agent 层：run_agent(teller) → citations + reply 断言
+        │
+        v
+eval/run_eval.py --suite full → JSON/Markdown 报告（含 RAG metrics）
+```
+
+| 组件 | 路径 |
+|------|------|
+| Paraphrase 数据集 | `backend/eval/rag_paraphrase_cases.yaml` |
+| RAG Eval 引擎 | `backend/eval/rag_eval.py` |
+| 合并套件 | `eval/runner.py` → `run_full_eval_suite()` |
+| CLI | `python -m eval.run_eval --suite full` |
+
+```powershell
+cd backend
+python -m eval.run_eval --suite rag -o eval-reports      # 仅 RAG paraphrase
+python -m eval.run_eval --suite full -o eval-reports     # Golden + RAG（CI 默认）
+pytest tests/test_rag_eval_paraphrase.py -v
+```
+
+## V4.1.3 Chunk 级引用
+
+柜员 RAG 检索结果在 API 与前端完整暴露 chunk 维度信息：
+
+| 字段 | 说明 |
+|------|------|
+| `chunk_id` | chunk 唯一 ID，如 `kb_001#0` |
+| `doc_id` | 源文档 ID |
+| `score` | 检索相关度 |
+| `retrieval_method` | keyword / vector / hybrid / … |
+| `snippet` | 引用内容摘要（约 120 字） |
+
+Tool 面板 `result_summary` 与 `rag_meta` 同步展示 backend、method、top chunk IDs。
+
+| 组件 | 路径 |
+|------|------|
+| 引用映射 | `backend/app/rag/citations.py` |
+| Schema | `backend/app/schemas.py` → `CitationRecord` / `ToolCallRecord.rag_meta` |
+| Agent | `backend/app/agents/teller.py` |
+
+## V4.1.2 柜员 RAG（Hybrid + Chroma）
+
+```
+keyword 路 ──┐
+             ├── RRF 融合 → SearchDocument (retrieval_method=hybrid)
+vector 路 ──┘
+   ↑
+JSON 内存索引 或  Chroma 持久化 (RAG_VECTOR_STORE=json|chroma)
+```
+
+| 组件 | 路径 |
+|------|------|
+| Chroma 索引 | `backend/app/rag/chroma_store.py` |
+| Hybrid RRF | `backend/app/rag/hybrid_retriever.py` |
+| 向量门面 | `backend/app/rag/vector_index.py` |
+| 检索门面 | `backend/app/rag/retriever.py` |
+
+推荐 `.env`（Hybrid + Chroma）：
+
+```env
+RAG_BACKEND=hybrid
+RAG_VECTOR_STORE=chroma
+RAG_CHROMA_PATH=app/data/chroma_teller
+RAG_CHROMA_COLLECTION=teller_kb
+RAG_EMBEDDING_MODEL=text-embedding-v3
+RAG_HYBRID_RRF_K=60
+RAG_VECTOR_MIN_SCORE=0.15
+```
+
+建索引（JSON + Chroma 一次生成）：
+
+```powershell
+cd backend
+python scripts/build_teller_embeddings.py --provider hash --store both
+# 生产：--provider openai --store both
+```
 
 ## V4.1.1 柜员 RAG（Vector）
 
@@ -360,8 +695,10 @@ pytest tests/test_platform_api.py -v
 | 组件 | 路径 | 说明 |
 |------|------|------|
 | Golden 数据集 | `backend/eval/golden_cases.yaml` | 信用卡/柜员/理财/Guard/流式/多轮用例 |
+| **RAG Paraphrase（V4.1.4）** | `backend/eval/rag_paraphrase_cases.yaml` | 柜员 RAG 换说法 Recall@K + Agent E2E |
 | Eval 引擎 | `backend/eval/runner.py` | 加载 YAML、执行 sync/stream、生成报告 |
-| Eval CLI | `python -m eval.run_eval` | 输出 JSON + Markdown 报告 |
+| RAG Eval | `backend/eval/rag_eval.py` | paraphrase 检索层 + Agent 层评估 |
+| Eval CLI | `python -m eval.run_eval --suite full` | Golden + RAG；`--suite rag` 仅 paraphrase |
 | Pytest 数据集 | `tests/test_eval_dataset.py` | 参数化跑全部 golden cases |
 | API 集成 | `tests/test_api_integration.py` | `/api/chat` + `/api/chat/stream` |
 | CI | `.github/workflows/ci.yml` | push/PR 自动 pytest + eval 报告 + 前端 build |

@@ -2,12 +2,36 @@ export interface ToolCallRecord {
   name: string;
   args: Record<string, unknown>;
   result_summary: string;
+  rag_meta?: RagToolMeta;
+  denied?: boolean;
+  pending?: boolean;
 }
 
+export interface PendingActionRecord {
+  confirmation_id: string;
+  tool_name: string;
+  args: Record<string, unknown>;
+  message?: string;
+  scene?: string;
+}
+
+export interface RagToolMeta {
+  rag_backend?: string;
+  retrieval_method?: string;
+  count?: number;
+  top_chunk_ids?: string[];
+  top_doc_ids?: string[];
+  rerank_applied?: boolean;
+}
 export interface CitationRecord {
   id: string;
   title: string;
   category?: string;
+  doc_id?: string;
+  chunk_id?: string;
+  score?: number | null;
+  retrieval_method?: string;
+  snippet?: string;
 }
 
 export interface ChatResponse {
@@ -28,6 +52,9 @@ export interface ChatResponse {
   request_id?: string;
   tools_used?: string[];
   guard_violations?: string[];
+  awaiting_confirmation?: boolean;
+  pending_action?: PendingActionRecord | null;
+  handoff_ticket_id?: string | null;
 }
 
 export interface ChatMessage {
@@ -47,6 +74,9 @@ export interface ChatMessage {
   routing_method?: string;
   routing_reason?: string;
   streaming?: boolean;
+  awaiting_confirmation?: boolean;
+  pending_action?: PendingActionRecord | null;
+  handoff_ticket_id?: string | null;
 }
 
 export interface SceneSummary {
@@ -86,23 +116,77 @@ export interface HealthResponse {
   langfuse_enabled?: boolean;
   scene_count?: number;
   api_key_required?: boolean;
+  auth_mode?: string;
+  jwt_enabled?: boolean;
+  tool_acl_enabled?: boolean;
+  audit_enabled?: boolean;
+  hitl_enabled?: boolean;
   workflow_count?: number;
   java_tool_backend?: string;
   rag_backend?: string;
   rag_chunk_count?: number;
   rag_vector_ready?: boolean;
+  rag_vector_store?: string;
+  rag_chroma_ready?: boolean;
+}
+
+export interface UserProfile {
+  user_id: string;
+  username: string;
+  role: string;
+  display_name?: string;
+  auth_method?: string;
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  user: UserProfile;
+}
+
+export interface AuditEventItem {
+  event_id: string;
+  timestamp: string;
+  event_type: string;
+  outcome: string;
+  request_id?: string | null;
+  user_id?: string | null;
+  username?: string | null;
+  role?: string | null;
+  session_id?: string | null;
+  scene?: string | null;
+  resolved_scene?: string | null;
+  tool_name?: string | null;
+  message_preview?: string | null;
+  detail?: Record<string, unknown>;
+}
+
+export interface AuditEventsResponse {
+  audit_enabled: boolean;
+  count: number;
+  events: AuditEventItem[];
+}
+
+export interface AuthToolsResponse {
+  role: string;
+  tool_acl_enabled: boolean;
+  allowed_tools: string[];
 }
 
 export type SceneMode = "auto" | string;
 
 export interface StreamEvent {
-  type: "meta" | "tool" | "token" | "done" | "replace" | "agent";
+  type: "meta" | "tool" | "token" | "done" | "replace" | "agent" | "error" | "request";
   session_id?: string;
   scene?: string;
   mode?: string;
+  message?: string;
   name?: string;
   args?: Record<string, unknown>;
   result_summary?: string;
+  rag_meta?: RagToolMeta;
+  denied?: boolean;
   content?: string;
   guard_passed?: boolean;
   guard_notes?: string;
@@ -114,6 +198,9 @@ export interface StreamEvent {
   agents_used?: string[];
   routing_method?: string;
   routing_reason?: string;
+  awaiting_confirmation?: boolean;
+  pending_action?: PendingActionRecord;
+  handoff_ticket_id?: string;
   agent?: string;
   agents?: string[];
 }

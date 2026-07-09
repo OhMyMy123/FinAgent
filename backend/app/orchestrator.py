@@ -12,8 +12,11 @@ from app.agents.teller import astream_teller_turn, run_teller_turn
 from app.checkpoint import get_thread_checkpoint, thread_config
 from app.config import settings
 from app.guard import check_user_input, validate_scene_reply
+from app.hitl.context import set_hitl_context
+from app.hitl.handoff import enrich_handoff_response
 from app.scene_registry import get_scene, resolve_scene
 from app.schemas import ToolCallRecord
+from app.session_store import touch_session
 from app.workflows.llm_router import WorkflowRouteResult, apply_route_to_result, resolve_workflow
 from app.workflows.runner import astream_workflow_turn, run_workflow
 
@@ -35,6 +38,9 @@ class OrchestratorState(TypedDict, total=False):
     handoff: bool
     mode: str
     citations: list
+    awaiting_confirmation: bool
+    pending_action: dict
+    handoff_ticket_id: str
 
 
 def _turn_result_to_state(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -57,6 +63,11 @@ def _turn_result_to_state(result: Dict[str, Any]) -> Dict[str, Any]:
         state["routing_method"] = result["routing_method"]
     if result.get("routing_reason"):
         state["routing_reason"] = result["routing_reason"]
+    if result.get("awaiting_confirmation"):
+        state["awaiting_confirmation"] = True
+        state["pending_action"] = result.get("pending_action") or {}
+    if result.get("handoff_ticket_id"):
+        state["handoff_ticket_id"] = result["handoff_ticket_id"]
     return state
 
 
@@ -157,28 +168,34 @@ def _run_scene_node(state: OrchestratorState) -> OrchestratorState:
 
     input_guard = check_user_input(message, scene_id)
     if input_guard.intercept:
-        return _turn_result_to_state(
-            {
-                "reply": input_guard.reply,
-                "tool_calls": [],
-                "guard_passed": input_guard.passed,
-                "guard_notes": input_guard.notes,
-                "handoff": input_guard.handoff,
-                "mode": "mock" if settings.use_mock_agent else "llm",
-                "citations": [],
-            }
+        intercept = _input_intercept_result(
+            sid,
+            scene_id,
+            input_guard,
+            "mock" if settings.use_mock_agent else "llm",
         )
+        if input_guard.handoff:
+            intercept = enrich_handoff_response(intercept, message, sid)
+        return _turn_result_to_state(intercept)
 
     workflow_id = resolve_workflow(message, scene_id, sid)
     if workflow_id.workflow_id:
         result = run_workflow(workflow_id.workflow_id, message, sid)
         apply_route_to_result(result, workflow_id)
-        result = _apply_output_guard(message, scene_id, result)
+        if not result.get("awaiting_confirmation"):
+            result = _apply_output_guard(message, scene_id, result)
+        else:
+            result.setdefault("guard_passed", True)
+            result.setdefault("guard_notes", "HITL 待确认")
         return _turn_result_to_state(result)
 
     result = dispatch_turn(scene_id, message, sid)
     apply_route_to_result(result, workflow_id)
-    result = _apply_output_guard(message, scene_id, result)
+    if not result.get("awaiting_confirmation"):
+        result = _apply_output_guard(message, scene_id, result)
+    else:
+        result.setdefault("guard_passed", True)
+        result.setdefault("guard_notes", "HITL 待确认")
     return _turn_result_to_state(result)
 
 
@@ -251,8 +268,10 @@ def run_orchestrator(
     message: str,
     session_id: Optional[str] = None,
     scene: str = "auto",
+    user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     sid = session_id or str(uuid.uuid4())
+    set_hitl_context(session_id=sid, scene=scene)
     graph = _get_graph()
     state = graph.invoke(
         {
@@ -263,6 +282,8 @@ def run_orchestrator(
         config=thread_config(sid),
     )
     resolved = state.get("resolved_scene", "credit_card")
+    if user_id:
+        touch_session(sid, scene=resolved, user_id=user_id)
     return {
         "session_id": sid,
         "reply": state.get("reply", ""),
@@ -278,6 +299,9 @@ def run_orchestrator(
         "agents_used": state.get("agents_used") or [],
         "routing_method": state.get("routing_method"),
         "routing_reason": state.get("routing_reason"),
+        "awaiting_confirmation": state.get("awaiting_confirmation", False),
+        "pending_action": state.get("pending_action"),
+        "handoff_ticket_id": state.get("handoff_ticket_id"),
     }
 
 
@@ -285,8 +309,10 @@ async def aiter_agent_stream(
     message: str,
     session_id: Optional[str] = None,
     scene: str = "auto",
+    user_id: Optional[str] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     sid = session_id or str(uuid.uuid4())
+    set_hitl_context(session_id=sid, scene=scene)
     resolved = resolve_scene(message, scene)
     mode = "mock" if settings.use_mock_agent else "llm"
 
@@ -296,35 +322,34 @@ async def aiter_agent_stream(
         await asyncio.sleep(0)
         from app.streaming import emit_text_tokens
 
-        async for token in emit_text_tokens(input_guard.reply, chunk_size=2, delay_seconds=0.03):
+        intercept = _input_intercept_result(sid, resolved, input_guard, mode)
+        if input_guard.handoff:
+            intercept = enrich_handoff_response(intercept, message, sid)
+        async for token in emit_text_tokens(intercept["reply"], chunk_size=2, delay_seconds=0.03):
             yield token
         done_payload = {
             "type": "done",
             "session_id": sid,
             "scene": resolved,
             "mode": mode,
-            "guard_passed": input_guard.passed,
-            "guard_notes": input_guard.notes,
-            "handoff": input_guard.handoff,
+            "guard_passed": intercept["guard_passed"],
+            "guard_notes": intercept["guard_notes"],
+            "handoff": intercept["handoff"],
+            "handoff_ticket_id": intercept.get("handoff_ticket_id"),
             "citations": [],
             "tool_calls": [],
-            "reply": input_guard.reply,
+            "reply": intercept["reply"],
+            "awaiting_confirmation": False,
         }
         _persist_turn_checkpoint(
             sid,
             message,
             scene,
             resolved,
-            {
-                "reply": input_guard.reply,
-                "tool_calls": [],
-                "guard_passed": input_guard.passed,
-                "guard_notes": input_guard.notes,
-                "handoff": input_guard.handoff,
-                "mode": mode,
-                "citations": [],
-            },
+            intercept,
         )
+        if user_id:
+            touch_session(sid, scene=resolved, user_id=user_id)
         yield done_payload
         return
 
@@ -355,22 +380,23 @@ async def aiter_agent_stream(
         tool_raw = done_event.get("tool_calls") or []
         tool_records = [ToolCallRecord(**t) if isinstance(t, dict) else t for t in tool_raw]
         final_reply = done_event.get("reply") or streamed_text
-        validation = validate_scene_reply(
-            reply=final_reply,
-            scene_id=resolved,
-            user_message=message,
-            tool_calls=tool_records,
-            citations=done_event.get("citations"),
-        )
-        if validation.reply != streamed_text and validation.reply != final_reply:
-            from app.streaming import emit_guard_replace
+        if not done_event.get("awaiting_confirmation"):
+            validation = validate_scene_reply(
+                reply=final_reply,
+                scene_id=resolved,
+                user_message=message,
+                tool_calls=tool_records,
+                citations=done_event.get("citations"),
+            )
+            if validation.reply != streamed_text and validation.reply != final_reply:
+                from app.streaming import emit_guard_replace
 
-            async for ev in emit_guard_replace(streamed_text, validation.reply):
-                yield ev
-        done_event["reply"] = validation.reply
-        done_event["guard_passed"] = validation.passed
-        done_event["guard_notes"] = validation.notes
-        done_event["handoff"] = done_event.get("handoff", False) or validation.handoff
+                async for ev in emit_guard_replace(streamed_text, validation.reply):
+                    yield ev
+            done_event["reply"] = validation.reply
+            done_event["guard_passed"] = validation.passed
+            done_event["guard_notes"] = validation.notes
+            done_event["handoff"] = done_event.get("handoff", False) or validation.handoff
         if not done_event.get("routing_method"):
             apply_route_to_result(done_event, route)
         _persist_turn_checkpoint(
@@ -391,8 +417,20 @@ async def aiter_agent_stream(
                 "agents_used": done_event.get("agents_used") or [],
                 "routing_method": done_event.get("routing_method"),
                 "routing_reason": done_event.get("routing_reason"),
+                "awaiting_confirmation": done_event.get("awaiting_confirmation", False),
+                "pending_action": done_event.get("pending_action"),
+                "handoff_ticket_id": done_event.get("handoff_ticket_id"),
             },
         )
+        if user_id:
+            touch_session(sid, scene=resolved, user_id=user_id)
         if done_event.get("workflow_id"):
             done_event.setdefault("agents_used", [])
         yield done_event
+    else:
+        yield {
+            "type": "error",
+            "session_id": sid,
+            "scene": resolved,
+            "message": "Agent 未完成本轮对话，请重试",
+        }

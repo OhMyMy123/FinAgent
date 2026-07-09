@@ -1,54 +1,103 @@
 import json
-from typing import AsyncIterator, List
+import logging
+from contextlib import contextmanager
+from typing import AsyncIterator, Iterator, List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.agent import aiter_agent_stream, run_agent
-from app.auth import require_api_key
+from app.user_auth import (
+    assert_route_access,
+    authenticate_user,
+    list_allowed_tools,
+    require_auth,
+    set_current_tool_user,
+    clear_current_tool_user,
+    tool_acl_enabled,
+)
+from app.hitl.context import clear_hitl_context, set_hitl_context
+from app.hitl.rules import hitl_enabled as hitl_feature_enabled
+from app.hitl.service import resolve_confirmation
+from app.audit.context import clear_audit_context, set_audit_context
+from app.audit.recorder import (
+    audit_enabled,
+    init_audit_from_settings,
+    list_audit_events,
+    record_acl_session_denied,
+    record_auth_login,
+    record_chat_request,
+    record_chat_response,
+)
+from app.user_auth.jwt_tokens import create_access_token
+from app.user_auth.models import CurrentUser
 from app.checkpoint import checkpoint_backend, message_store_backend
 import app.config as config_mod
 from app.orchestrator import get_orchestrator_checkpoint
 from app.platform import build_platform_chat_response, new_request_id
 from app.scene_registry import list_scene_summaries, load_scenes
-from app.rag.retriever import chunk_count as rag_chunk_count
-from app.rag.retriever import vector_index_ready
+from app.rag.retriever import (
+    chroma_index_ready_status,
+    chunk_count as rag_chunk_count,
+    vector_index_ready_status,
+)
 from app.workflows import list_workflow_summaries, load_workflows, workflow_count
 from app.schemas import (
+    AuditEventItem,
+    AuditEventsResponse,
     BatchChatRequest,
     BatchChatResponse,
+    ChatConfirmRequest,
     ChatRequest,
     ChatResponse,
     CheckpointDetail,
     ErrorResponse,
     HealthResponse,
+    LoginRequest,
+    LoginResponse,
     SceneSummary,
     WorkflowSummary,
     SessionDeleteResponse,
     SessionDetail,
     SessionSummary,
+    UserProfile,
 )
-from app.session_store import clear_session, get_session_detail, list_sessions
+from app.session_store import (
+    clear_session,
+    get_session_detail,
+    list_sessions,
+    session_exists,
+    user_can_access_session,
+)
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="FinAgent API",
     description=(
-        "金融智能客服 Agent — V4.1.1 柜员 RAG 向量检索 + V4.0 路由可观测\n\n"
+        "金融智能客服 Agent — V4.5 Guard HITL + 审计日志 + Tool 权限隔离\n\n"
         "## 鉴权\n"
-        "配置环境变量 `FINAGENT_API_KEY` 后，除 `/api/health` 外需在请求头携带：\n"
-        "`Authorization: Bearer <your-api-key>`\n\n"
+        "- Demo：未配置鉴权时放行\n"
+        "- `FINAGENT_API_KEY`：服务级 Bearer API Key\n"
+        "- `JWT_SECRET` / `AUTH_MODE=jwt`：用户登录 `POST /api/auth/login` 获取 JWT\n\n"
         "## 错误码\n"
         "| HTTP | code | 说明 |\n"
         "|------|------|------|\n"
         "| 401 | unauthorized | 缺少 Bearer Token |\n"
-        "| 401 | invalid_api_key | API Key 无效 |\n"
+        "| 401 | invalid_token | JWT 无效或过期 |\n"
+        "| 403 | scene_forbidden | 角色无权访问该场景 |\n"
+        "| 403 | tool_forbidden | 角色无权调用该 Tool |\n"
+        "| 403 | session_forbidden | 无权访问他人会话 |\n"
         "| 404 | session_not_found | 会话不存在 |\n"
         "| 422 | validation_error | 请求体校验失败 |\n"
     ),
-    version="4.1.1",
+    version="4.5.0",
     openapi_tags=[
         {"name": "system", "description": "健康检查"},
+        {"name": "auth", "description": "V4.2 用户登录 / JWT"},
+        {"name": "audit", "description": "V4.4 审计日志（admin）"},
+        {"name": "hitl", "description": "V4.5 人工确认 / 转人工"},
         {"name": "chat", "description": "对话（同步 / 流式 / 批量）"},
         {"name": "sessions", "description": "会话管理"},
         {"name": "checkpoints", "description": "LangGraph 线程 Checkpoint（V3.2）"},
@@ -86,6 +135,83 @@ async def http_exception_handler(_request: Request, exc: HTTPException):
 def _load_scene_plugins():
     load_scenes()
     load_workflows()
+    init_audit_from_settings()
+    mode = "mock" if config_mod.settings.use_mock_agent else "llm"
+    logger.info(
+        "FinAgent agent_mode=%s mock_agent=%s openai_configured=%s env_file=%s",
+        mode,
+        config_mod.settings.mock_agent,
+        bool(config_mod.settings.openai_api_key.strip()),
+        config_mod.env_file_path(),
+    )
+
+
+def _is_admin(user: CurrentUser) -> bool:
+    return user.role == "admin"
+
+
+def _ensure_session_access(session_id: Optional[str], user: CurrentUser) -> None:
+    if not session_id or not session_exists(session_id):
+        return
+    if user_can_access_session(session_id, user.user_id, is_admin=_is_admin(user)):
+        return
+    record_acl_session_denied(user, session_id)
+    raise HTTPException(
+        status_code=403,
+        detail={"code": "session_forbidden", "message": "无权访问该会话"},
+    )
+
+
+@contextmanager
+def _audit_context(
+    user: CurrentUser,
+    request_id: str,
+    session_id: Optional[str],
+    scene: str,
+) -> Iterator[None]:
+    set_audit_context(
+        request_id=request_id,
+        session_id=session_id,
+        scene=scene,
+        user=user,
+    )
+    set_hitl_context(session_id=session_id, scene=scene)
+    try:
+        yield
+    finally:
+        clear_audit_context()
+        clear_hitl_context()
+
+
+@contextmanager
+def _chat_runtime_context(
+    user: CurrentUser,
+    request_id: str,
+    session_id: Optional[str],
+    scene: str,
+) -> Iterator[None]:
+    with _audit_context(user, request_id, session_id, scene):
+        if user.auth_method == "anonymous":
+            yield
+            return
+        set_current_tool_user(user)
+        try:
+            yield
+        finally:
+            clear_current_tool_user()
+
+
+@contextmanager
+def _tool_acl_context(user: CurrentUser) -> Iterator[None]:
+    """V4.3 — 在对话请求生命周期内注入 Tool ACL 用户上下文。"""
+    if user.auth_method == "anonymous":
+        yield
+        return
+    set_current_tool_user(user)
+    try:
+        yield
+    finally:
+        clear_current_tool_user()
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["system"])
@@ -96,6 +222,8 @@ def health():
     return HealthResponse(
         status="ok",
         agent_mode=mode,
+        mock_agent=config_mod.settings.mock_agent,
+        openai_configured=bool(config_mod.settings.openai_api_key.strip()),
         checkpoint_backend=checkpoint_backend(),
         message_store_backend=message_store_backend(),
         langfuse_enabled=config_mod.settings.langfuse_enabled,
@@ -106,15 +234,96 @@ def health():
         workflow_count=workflow_count(),
         rag_backend=config_mod.settings.rag_backend,
         rag_chunk_count=rag_chunk_count(),
-        rag_vector_ready=vector_index_ready(),
+        rag_vector_store=config_mod.settings.rag_vector_store,
+        rag_vector_ready=vector_index_ready_status(),
+        rag_chroma_ready=chroma_index_ready_status(),
+        rag_rerank_enabled=config_mod.settings.rag_rerank_enabled,
+        rag_rerank_provider=config_mod.settings.rag_rerank_provider_resolved,
+        rag_grounding_enabled=config_mod.settings.rag_grounding_enabled,
+        rag_grounding_min_overlap=config_mod.settings.rag_grounding_min_overlap,
+        auth_mode=config_mod.settings.auth_mode_resolved,
+        jwt_enabled=config_mod.settings.jwt_enabled,
+        tool_acl_enabled=config_mod.settings.jwt_enabled,
+        audit_enabled=audit_enabled(),
+        hitl_enabled=hitl_feature_enabled(),
     )
+
+
+@app.post("/api/auth/login", response_model=LoginResponse, tags=["auth"])
+def login(body: LoginRequest):
+    if not config_mod.settings.jwt_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "jwt_disabled", "message": "JWT 鉴权未启用，请配置 JWT_SECRET 或 AUTH_MODE=jwt"},
+        )
+    user = authenticate_user(body.username, body.password)
+    if user is None:
+        record_auth_login(None, success=False, username=body.username)
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "invalid_credentials", "message": "用户名或密码错误"},
+        )
+    token = create_access_token(user)
+    record_auth_login(user, success=True, username=body.username)
+    return LoginResponse(
+        access_token=token,
+        expires_in=config_mod.settings.jwt_expire_minutes * 60,
+        user=user.to_public_dict(),
+    )
+
+
+@app.get("/api/auth/me", response_model=UserProfile, tags=["auth"])
+def auth_me(user: CurrentUser = Depends(require_auth)):
+    return UserProfile(**user.to_public_dict())
+
+
+@app.get("/api/auth/tools", tags=["auth"], dependencies=[Depends(require_auth)])
+def auth_tools(user: CurrentUser = Depends(require_auth)):
+    return {
+        "role": user.role,
+        "tool_acl_enabled": config_mod.settings.jwt_enabled and user.auth_method != "anonymous",
+        "allowed_tools": list_allowed_tools(user),
+    }
+
+
+@app.get(
+    "/api/audit/events",
+    response_model=AuditEventsResponse,
+    tags=["audit"],
+    dependencies=[Depends(require_auth)],
+    responses={403: {"model": ErrorResponse, "description": "仅 admin 可查询审计日志"}},
+)
+def audit_events_api(
+    user: CurrentUser = Depends(require_auth),
+    user_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+    request_id: Optional[str] = None,
+    event_type: Optional[str] = None,
+    limit: int = 50,
+):
+    if not _is_admin(user):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "audit_forbidden", "message": "仅 admin 可查询审计日志"},
+        )
+    if not audit_enabled():
+        return AuditEventsResponse(audit_enabled=False, count=0, events=[])
+    events = list_audit_events(
+        user_id=user_id,
+        session_id=session_id,
+        request_id=request_id,
+        event_type=event_type,
+        limit=limit,
+    )
+    items = [AuditEventItem(**item) for item in events]
+    return AuditEventsResponse(audit_enabled=True, count=len(items), events=items)
 
 
 @app.get(
     "/api/scenes",
     response_model=List[SceneSummary],
     tags=["scenes"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_auth)],
 )
 def list_scenes_api():
     return [SceneSummary(**item) for item in list_scene_summaries()]
@@ -124,7 +333,7 @@ def list_scenes_api():
     "/api/workflows",
     response_model=List[WorkflowSummary],
     tags=["workflows"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_auth)],
 )
 def list_workflows_api():
     return [WorkflowSummary(**item) for item in list_workflow_summaries()]
@@ -134,65 +343,107 @@ def list_workflows_api():
     "/api/chat",
     response_model=ChatResponse,
     tags=["chat"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_auth)],
     responses={
         401: {"model": ErrorResponse, "description": "未授权"},
+        403: {"model": ErrorResponse, "description": "场景或会话无权限"},
     },
 )
-def chat(body: ChatRequest):
+def chat(body: ChatRequest, user: CurrentUser = Depends(require_auth)):
+    assert_route_access(user, body.message, body.scene)
+    _ensure_session_access(body.session_id, user)
     request_id = new_request_id()
-    raw = run_agent(body.message, body.session_id, scene=body.scene)
-    return ChatResponse(**build_platform_chat_response(raw, request_id))
+    with _chat_runtime_context(user, request_id, body.session_id, body.scene):
+        record_chat_request(user, body.message, body.scene, request_id, body.session_id)
+        raw = run_agent(
+            body.message,
+            body.session_id,
+            scene=body.scene,
+            user_id=user.user_id if user.auth_method != "anonymous" else None,
+        )
+        payload = build_platform_chat_response(raw, request_id)
+        record_chat_response(user, payload, request_id)
+    return ChatResponse(**payload)
 
 
 @app.post(
     "/api/chat/batch",
     response_model=BatchChatResponse,
     tags=["chat"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_auth)],
 )
-def chat_batch(body: BatchChatRequest):
+def chat_batch(body: BatchChatRequest, user: CurrentUser = Depends(require_auth)):
     batch_id = new_request_id()
     results: List[ChatResponse] = []
+    uid = user.user_id if user.auth_method != "anonymous" else None
     for item in body.items:
-        raw = run_agent(item.message, item.session_id, scene=item.scene)
+        assert_route_access(user, item.message, item.scene)
+        _ensure_session_access(item.session_id, user)
         item_request_id = f"{batch_id}:{len(results)}"
-        results.append(ChatResponse(**build_platform_chat_response(raw, item_request_id)))
+        with _chat_runtime_context(user, item_request_id, item.session_id, item.scene):
+            record_chat_request(user, item.message, item.scene, item_request_id, item.session_id)
+            raw = run_agent(item.message, item.session_id, scene=item.scene, user_id=uid)
+            payload = build_platform_chat_response(raw, item_request_id)
+            record_chat_response(user, payload, item_request_id)
+        results.append(ChatResponse(**payload))
     return BatchChatResponse(request_id=batch_id, results=results)
 
 
 @app.post(
     "/api/chat/stream",
     tags=["chat"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_auth)],
 )
-async def chat_stream(body: ChatRequest):
+async def chat_stream(body: ChatRequest, user: CurrentUser = Depends(require_auth)):
+    assert_route_access(user, body.message, body.scene)
+    _ensure_session_access(body.session_id, user)
     request_id = new_request_id()
+    uid = user.user_id if user.auth_method != "anonymous" else None
 
     async def event_generator() -> AsyncIterator[str]:
         yield ": stream-open\n\n"
         yield f"data: {json.dumps({'type': 'request', 'request_id': request_id}, ensure_ascii=False)}\n\n"
-        async for event in aiter_agent_stream(body.message, body.session_id, scene=body.scene):
-            if event.get("type") == "done":
-                raw = {
-                    "session_id": event.get("session_id") or body.session_id or "",
-                    "reply": event.get("reply", ""),
-                    "tool_calls": event.get("tool_calls") or [],
-                    "mode": event.get("mode", "mock"),
-                    "guard_passed": event.get("guard_passed", True),
-                    "guard_notes": event.get("guard_notes", ""),
-                    "handoff": event.get("handoff", False),
-                    "scene": event.get("scene", "credit_card"),
-                    "citations": event.get("citations") or [],
-                    "workflow_id": event.get("workflow_id"),
-                    "workflow_name": event.get("workflow_name"),
-                    "agents_used": event.get("agents_used") or [],
-                    "routing_method": event.get("routing_method"),
-                    "routing_reason": event.get("routing_reason"),
+        with _chat_runtime_context(user, request_id, body.session_id, body.scene):
+            record_chat_request(user, body.message, body.scene, request_id, body.session_id)
+            try:
+                async for event in aiter_agent_stream(
+                    body.message,
+                    body.session_id,
+                    scene=body.scene,
+                    user_id=uid,
+                ):
+                    if event.get("type") == "done":
+                        raw = {
+                            "session_id": event.get("session_id") or body.session_id or "",
+                            "reply": event.get("reply", ""),
+                            "tool_calls": event.get("tool_calls") or [],
+                            "mode": event.get("mode", "mock"),
+                            "guard_passed": event.get("guard_passed", True),
+                            "guard_notes": event.get("guard_notes", ""),
+                            "handoff": event.get("handoff", False),
+                            "handoff_ticket_id": event.get("handoff_ticket_id"),
+                            "scene": event.get("scene", "credit_card"),
+                            "citations": event.get("citations") or [],
+                            "workflow_id": event.get("workflow_id"),
+                            "workflow_name": event.get("workflow_name"),
+                            "agents_used": event.get("agents_used") or [],
+                            "routing_method": event.get("routing_method"),
+                            "routing_reason": event.get("routing_reason"),
+                            "awaiting_confirmation": event.get("awaiting_confirmation", False),
+                            "pending_action": event.get("pending_action"),
+                        }
+                        enriched = build_platform_chat_response(raw, request_id)
+                        record_chat_response(user, enriched, request_id)
+                        event = {**event, **enriched}
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                logger.exception("chat stream failed")
+                err = {
+                    "type": "error",
+                    "message": str(exc),
+                    "request_id": request_id,
                 }
-                enriched = build_platform_chat_response(raw, request_id)
-                event = {**event, **enriched}
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps(err, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(
@@ -207,26 +458,87 @@ async def chat_stream(body: ChatRequest):
     )
 
 
+@app.post(
+    "/api/chat/confirm",
+    response_model=ChatResponse,
+    tags=["hitl"],
+    dependencies=[Depends(require_auth)],
+    responses={
+        403: {"model": ErrorResponse, "description": "会话无权限"},
+        404: {"model": ErrorResponse, "description": "确认单不存在"},
+    },
+)
+def chat_confirm(body: ChatConfirmRequest, user: CurrentUser = Depends(require_auth)):
+    _ensure_session_access(body.session_id, user)
+    request_id = new_request_id()
+    scene = "auto"
+    with _chat_runtime_context(user, request_id, body.session_id, scene):
+        try:
+            from app.hitl.store import get_pending
+
+            pending = get_pending(body.confirmation_id)
+            if pending and pending.scene:
+                set_hitl_context(session_id=body.session_id, scene=pending.scene)
+            raw = resolve_confirmation(
+                body.session_id,
+                body.confirmation_id,
+                body.approved,
+                user=user if user.auth_method != "anonymous" else None,
+            )
+        except ValueError as exc:
+            code = str(exc)
+            if code == "confirmation_not_found":
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": code, "message": "确认单不存在或已过期"},
+                ) from exc
+            if code == "confirmation_session_mismatch":
+                raise HTTPException(
+                    status_code=403,
+                    detail={"code": code, "message": "确认单与会话不匹配"},
+                ) from exc
+            raise
+        payload = build_platform_chat_response(raw, request_id)
+        record_chat_response(user, payload, request_id)
+    return ChatResponse(**payload)
+
+
 @app.get(
     "/api/sessions",
     response_model=List[SessionSummary],
     tags=["sessions"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_auth)],
 )
-def list_sessions_api():
-    return [SessionSummary(**item) for item in list_sessions()]
+def list_sessions_api(user: CurrentUser = Depends(require_auth)):
+    items = list_sessions(
+        user_id=None if _is_admin(user) else user.user_id,
+        is_admin=_is_admin(user),
+    )
+    return [SessionSummary(**item) for item in items]
 
 
 @app.get(
     "/api/sessions/{session_id}",
     response_model=SessionDetail,
     tags=["sessions"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_auth)],
     responses={404: {"model": ErrorResponse, "description": "会话不存在"}},
 )
-def get_session_api(session_id: str):
-    detail = get_session_detail(session_id)
+def get_session_api(session_id: str, user: CurrentUser = Depends(require_auth)):
+    detail = get_session_detail(
+        session_id,
+        user_id=user.user_id,
+        is_admin=_is_admin(user),
+    )
     if detail is None:
+        if session_exists(session_id) and not user_can_access_session(
+            session_id, user.user_id, is_admin=_is_admin(user)
+        ):
+            record_acl_session_denied(user, session_id)
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "session_forbidden", "message": "无权访问该会话"},
+            )
         raise HTTPException(
             status_code=404,
             detail={"code": "session_not_found", "message": f"会话不存在: {session_id}"},
@@ -238,12 +550,24 @@ def get_session_api(session_id: str):
     "/api/sessions/{session_id}",
     response_model=SessionDeleteResponse,
     tags=["sessions"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_auth)],
     responses={404: {"model": ErrorResponse, "description": "会话不存在"}},
 )
-def delete_session_api(session_id: str):
-    detail = get_session_detail(session_id)
+def delete_session_api(session_id: str, user: CurrentUser = Depends(require_auth)):
+    detail = get_session_detail(
+        session_id,
+        user_id=user.user_id,
+        is_admin=_is_admin(user),
+    )
     if detail is None:
+        if session_exists(session_id) and not user_can_access_session(
+            session_id, user.user_id, is_admin=_is_admin(user)
+        ):
+            record_acl_session_denied(user, session_id)
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "session_forbidden", "message": "无权访问该会话"},
+            )
         raise HTTPException(
             status_code=404,
             detail={"code": "session_not_found", "message": f"会话不存在: {session_id}"},
@@ -256,10 +580,11 @@ def delete_session_api(session_id: str):
     "/api/checkpoints/{session_id}",
     response_model=CheckpointDetail,
     tags=["checkpoints"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_auth)],
     responses={404: {"model": ErrorResponse, "description": "Checkpoint 不存在"}},
 )
-def get_checkpoint_api(session_id: str):
+def get_checkpoint_api(session_id: str, user: CurrentUser = Depends(require_auth)):
+    _ensure_session_access(session_id, user)
     detail = get_orchestrator_checkpoint(session_id)
     if detail is None:
         raise HTTPException(

@@ -1,8 +1,12 @@
 import { authHeaders } from "./auth";
 import type {
+  AuditEventItem,
+  AuditEventsResponse,
+  AuthToolsResponse,
   ChatResponse,
   CheckpointDetail,
   HealthResponse,
+  LoginResponse,
   SceneMode,
   SceneSummary,
   StreamEvent,
@@ -13,13 +17,65 @@ async function parseError(res: Response, fallback: string): Promise<string> {
   const text = await res.text();
   try {
     const data = JSON.parse(text) as { message?: string; code?: string };
-    if (data.code === "unauthorized" || data.code === "invalid_api_key") {
-      return "鉴权失败：请在右侧配置 Bearer API Token";
+    if (data.code === "unauthorized" || data.code === "invalid_api_key" || data.code === "invalid_token" || data.code === "token_expired") {
+      return "鉴权失败：请登录或配置 Bearer Token";
+    }
+    if (data.code === "scene_forbidden") {
+      return data.message || "当前角色无权访问该场景";
+    }
+    if (data.code === "session_forbidden") {
+      return data.message || "无权访问该会话";
+    }
+    if (data.code === "tool_forbidden") {
+      return data.message || "当前角色无权调用该 Tool";
     }
     return data.message || text || fallback;
   } catch {
     return text || fallback;
   }
+}
+
+export async function loginUser(username: string, password: string): Promise<LoginResponse> {
+  const res = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "登录失败"));
+  return res.json();
+}
+
+export async function confirmChat(
+  sessionId: string,
+  confirmationId: string,
+  approved: boolean
+): Promise<ChatResponse> {
+  const res = await fetch("/api/chat/confirm", {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      session_id: sessionId,
+      confirmation_id: confirmationId,
+      approved,
+    }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "确认操作失败"));
+  return res.json();
+}
+
+export async function fetchAuditEvents(limit = 30): Promise<AuditEventsResponse | null> {
+  const res = await fetch(`/api/audit/events?limit=${limit}`, { headers: authHeaders() });
+  if (res.status === 401) return null;
+  if (res.status === 403) throw new Error("仅 admin 可查看审计日志");
+  if (!res.ok) throw new Error(await parseError(res, "无法加载审计日志"));
+  return res.json();
+}
+
+export async function fetchAuthTools(): Promise<AuthToolsResponse | null> {
+  const res = await fetch("/api/auth/tools", { headers: authHeaders() });
+  if (res.status === 401) return null;
+  if (!res.ok) throw new Error(await parseError(res, "无法加载 Tool 权限"));
+  return res.json();
 }
 
 export async function fetchHealth(): Promise<HealthResponse> {
@@ -106,6 +162,9 @@ export async function sendChatStream(
       if (payload === "[DONE]") continue;
       const event = JSON.parse(payload) as StreamEvent;
       onEvent(event);
+      if (event.type === "error") {
+        throw new Error(("message" in event && event.message) || "流式处理失败");
+      }
       if (event.type === "done") {
         finalResult = {
           session_id: event.session_id ?? sessionId ?? "",

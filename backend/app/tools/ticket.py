@@ -6,6 +6,7 @@ import uuid
 from typing import Any, Dict
 
 import app.config as config_mod
+from app.tools.access_gate import require_tool_access
 
 
 def _local_create_service_ticket(
@@ -31,8 +32,19 @@ def create_service_ticket(
     payload: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """创建后台处理工单（Mock / Java HTTP）。"""
+    denied = require_tool_access("create_service_ticket")
+    if denied:
+        return denied
     if config_mod.settings.java_tools_enabled:
         from app.tools.bill_client import fetch_create_ticket
 
-        return fetch_create_ticket(ticket_type, title, payload)
-    return _local_create_service_ticket(ticket_type, title, payload)
+        result = fetch_create_ticket(ticket_type, title, payload)
+    else:
+        result = _local_create_service_ticket(ticket_type, title, payload)
+    from app.audit.recorder import record_tool_invoke
+
+    record_tool_invoke(
+        "create_service_ticket",
+        {"ticket_type": ticket_type, "title": title},
+    )
+    return result

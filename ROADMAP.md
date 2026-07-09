@@ -2,7 +2,7 @@
 
 
 
-当前版本：**V4.1.1**（柜员 RAG 向量检索 + JSON 内存索引）
+当前版本：**V4.5.0**（Guard HITL）
 
 
 
@@ -45,7 +45,7 @@
 
 
 
-## V4.1.x — 柜员 RAG 丰富（进行中）
+## V4.1.x — 柜员 RAG 丰富（已完成）
 
 
 
@@ -55,19 +55,13 @@
 
 | **V4.1.0** | Chunk + 模块骨架 + keyword | ✅ |
 
-| **V4.1.1** | 向量检索（内存 JSON；Chroma → V4.1.2） | ✅ |
-
-| V4.1.2 | Hybrid + keyword fallback + **Chroma 持久化** | 规划中 |
-
-| V4.1.3 | Chunk 级 citations | 规划中 |
-
-| V4.1.4 | Eval 2.0（paraphrase） | 规划中 |
-
-| V4.1.5 | Rerank | 规划中 |
-
-| V4.1.6 | Grounding Guard | 规划中 |
-
-| V4.1.7 | Recall 基线 + 文档 | 规划中 |
+| **V4.1.1** | 向量检索（OpenAI Embedding + JSON 索引 + cosine） | ✅ |
+| **V4.1.2** | Hybrid RRF + keyword fallback + **Chroma 持久化** | ✅ |
+| **V4.1.3** | Chunk 级 citations（API + UI + Tool 摘要） | ✅ |
+| **V4.1.4** | Eval 2.0（paraphrase recall + Agent E2E） | ✅ |
+| **V4.1.5** | Rerank 精排（heuristic + Precision@1 / MRR@K） | ✅ |
+| **V4.1.6** | Grounding Guard（回复锚定 chunk + 硬性表述校验） | ✅ |
+| **V4.1.7** | Recall 基线 + 文档（V4.1.x 完成） | ✅ |
 
 
 
@@ -83,13 +77,13 @@
 
 |------|------|
 
-| V4.2 | 用户级鉴权（JWT/OAuth） |
+| V4.2 | 用户级鉴权（JWT/OAuth） | ✅ V4.2.0 |
 
-| V4.3 | Tool 权限隔离 |
+| V4.3 | Tool 权限隔离 | ✅ V4.3.0 |
 
-| V4.4 | 审计日志 |
+| V4.4 | 审计日志 | ✅ V4.4.0 |
 
-| V4.5 | Guard & Human-in-the-loop |
+| V4.5 | Guard & Human-in-the-loop | ✅ V4.5.0 |
 
 
 
@@ -175,7 +169,7 @@
 
 
 
-1. V4.1.1–V4.1.4（RAG 核心 + Eval）  
+1. V4.1.1–V4.1.7（RAG 核心 + Eval + Rerank + Grounding + Baseline）  
 
 2. V4.2–V4.4（上内网前）  
 

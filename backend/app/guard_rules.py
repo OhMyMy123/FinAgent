@@ -16,6 +16,8 @@ class SceneGuardRules:
     required_disclaimer: str = ""
     require_tool: Any = False  # str tool name or True
     require_citation_marker: str = ""
+    require_grounding: bool = False
+    grounding_min_overlap: float = 0.0
     forbidden_reply_phrases: List[str] = field(default_factory=list)
 
 
@@ -36,6 +38,8 @@ def _parse_scene_rules(raw: dict) -> SceneGuardRules:
         required_disclaimer=str(raw.get("required_disclaimer", "")),
         require_tool=raw.get("require_tool", False),
         require_citation_marker=str(raw.get("require_citation_marker", "")),
+        require_grounding=bool(raw.get("require_grounding", False)),
+        grounding_min_overlap=float(raw.get("grounding_min_overlap", 0.0) or 0.0),
         forbidden_reply_phrases=[str(p) for p in raw.get("forbidden_reply_phrases", [])],
     )
 

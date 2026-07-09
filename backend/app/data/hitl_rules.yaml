@@ -1,0 +1,21 @@
+# V4.5 — Human-in-the-loop 确认规则
+
+enabled: true
+
+# 一律需二次确认的高风险 Tool
+confirm_tools:
+  - create_service_ticket
+
+# 按参数字段阈值触发确认
+confirm_with_threshold:
+  calculate_installment:
+    field: amount
+    gte: 3000
+
+messages:
+  confirm_prompt: "以下操作需要您确认后才会执行，请在界面点击「确认执行」或「取消」。"
+
+handoff:
+  auto_ticket: true
+  ticket_type: handoff
+  title_template: "用户转人工：{preview}"

@@ -6,12 +6,14 @@ from app.tools.bill import get_bill_summary, list_transactions
 from app.tools.card_rules import query_card_rules
 from app.tools.installment import calculate_installment
 from app.tools.ticket import create_service_ticket
+from app.tools.kbase import search_teller_knowledge
 from app.tools.wealth import search_wealth_products
 
 ToolFn = Callable[..., Dict[str, Any]]
 
 TOOL_REGISTRY: Dict[str, ToolFn] = {
     "search_wealth_products": search_wealth_products,
+    "search_teller_knowledge": search_teller_knowledge,
     "get_bill_summary": get_bill_summary,
     "list_transactions": list_transactions,
     "calculate_installment": calculate_installment,
@@ -26,6 +28,12 @@ def get_tool(name: str) -> ToolFn:
     return TOOL_REGISTRY[name]
 
 
-def invoke_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def invoke_tool(name: str, args: Dict[str, Any], *, skip_hitl: bool = False) -> Dict[str, Any]:
+    if not skip_hitl:
+        from app.hitl.gate import intercept_tool_invoke
+
+        blocked = intercept_tool_invoke(name, args)
+        if blocked:
+            return blocked
     fn = get_tool(name)
     return fn(**{k: v for k, v in args.items() if v is not None and v != ""})

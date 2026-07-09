@@ -1,0 +1,21 @@
+# V4.3 — 角色 → Tool 白名单（生产环境应对接 IdP / 策略中心）
+roles:
+  customer:
+    allow:
+      - get_bill_summary
+      - list_transactions
+      - calculate_installment
+      - query_card_rules
+      - create_service_ticket
+  teller:
+    allow:
+      - search_teller_knowledge
+      - query_card_rules
+      - create_service_ticket
+  wealth_advisor:
+    allow:
+      - search_wealth_products
+      - query_card_rules
+  admin:
+    allow:
+      - "*"

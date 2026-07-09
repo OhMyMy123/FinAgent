@@ -29,11 +29,17 @@ jobs:
           OPENAI_API_KEY: ""
         run: pytest tests/ -v --tb=short
 
+      - name: Generate RAG baseline report
+        env:
+          MOCK_AGENT: "true"
+          OPENAI_API_KEY: ""
+        run: python -m eval.run_eval --suite baseline --output eval-reports
+
       - name: Generate eval report
         env:
           MOCK_AGENT: "true"
           OPENAI_API_KEY: ""
-        run: python -m eval.run_eval --output eval-reports
+        run: python -m eval.run_eval --suite full --output eval-reports
 
       - name: Upload eval report
         if: always()

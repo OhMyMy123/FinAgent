@@ -1,4 +1,4 @@
-"""V2.5 — 可选 Bearer API Key 鉴权（未配置 FINAGENT_API_KEY 则 Demo 模式放行）"""
+"""V2.5/V4.2 — 平台鉴权（API Key 兼容层）"""
 
 from typing import Optional
 
@@ -10,6 +10,7 @@ import app.config as config_mod
 async def require_api_key(
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> None:
+    """V2.5 服务级 API Key；V4.2 新路由请使用 user_auth.require_auth。"""
     expected = config_mod.settings.finagent_api_key.strip()
     if not expected:
         return

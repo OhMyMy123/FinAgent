@@ -117,6 +117,14 @@ def reset_langgraph_checkpointer() -> None:
     reset_message_store_client()
 
 
+def _normalize_updated_at(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
 def _sanitize_checkpoint_values(values: Dict[str, Any]) -> Dict[str, Any]:
     sanitized: Dict[str, Any] = {}
     for key in _CHECKPOINT_VALUE_KEYS:
@@ -148,7 +156,7 @@ def get_workflow_thread_checkpoint(session_id: str) -> Optional[Dict[str, Any]]:
         "agents_completed": agents_completed,
         "last_reply": values.get("reply"),
         "mode": values.get("mode"),
-        "updated_at": metadata.get("ts") or metadata.get("created_at"),
+        "updated_at": _normalize_updated_at(metadata.get("ts") or metadata.get("created_at")),
         "values": _sanitize_checkpoint_values(values),
     }
 
@@ -186,7 +194,7 @@ def get_thread_checkpoint(session_id: str) -> Optional[Dict[str, Any]]:
         "guard_passed": values.get("guard_passed"),
         "handoff": values.get("handoff", False),
         "mode": values.get("mode"),
-        "updated_at": metadata.get("ts") or metadata.get("created_at"),
+        "updated_at": _normalize_updated_at(metadata.get("ts") or metadata.get("created_at")),
         "values": _sanitize_checkpoint_values(values),
     }
     wf_ckpt = get_workflow_thread_checkpoint(session_id)

@@ -158,6 +158,22 @@ def _validate_expectations(
         if not citations:
             errors.append("期望有 citations，实际为空")
 
+    if expect.get("citations_contain"):
+        citations = result.get("citations") or []
+        if events:
+            done = next((e for e in (events or []) if e.get("type") == "done"), None)
+            if done:
+                citations = done.get("citations") or citations
+        for needle in expect["citations_contain"]:
+            found = any(
+                needle in str(c.get("chunk_id", ""))
+                or needle in str(c.get("id", ""))
+                or needle in str(c.get("doc_id", ""))
+                for c in citations
+            )
+            if not found:
+                errors.append(f"期望 citations 包含 {needle!r}，实际 {[c.get('chunk_id') for c in citations]}")
+
     event_types = expect.get("event_types")
     if event_types and events:
         actual_types = {e.get("type") for e in events}
@@ -197,33 +213,11 @@ def _validate_checkpoint(session_id: str, expect_ckpt: Dict[str, Any]) -> List[s
     return errors
 
 
-def _validate_checkpoint(session_id: str, expect_ckpt: Dict[str, Any]) -> List[str]:
-    from app.orchestrator import get_orchestrator_checkpoint
-
-    errors: List[str] = []
-    ckpt = get_orchestrator_checkpoint(session_id)
-    if ckpt is None:
-        return ["期望 LangGraph checkpoint 存在，实际为 None"]
-
-    if "scene" in expect_ckpt and ckpt.get("scene") != expect_ckpt["scene"]:
-        errors.append(f"checkpoint.scene 期望 {expect_ckpt['scene']!r}，实际 {ckpt.get('scene')!r}")
-
-    if expect_ckpt.get("has_reply") and not (ckpt.get("last_reply") or "").strip():
-        errors.append("checkpoint 期望有 last_reply，实际为空")
-
-    if "workflow_id" in expect_ckpt:
-        values = ckpt.get("values") or {}
-        actual = ckpt.get("workflow_id") or values.get("workflow_id")
-        if actual != expect_ckpt["workflow_id"]:
-            errors.append(
-                f"checkpoint workflow_id 期望 {expect_ckpt['workflow_id']!r}，实际 {actual!r}"
-            )
-
-    if expect_ckpt.get("checkpoint_id"):
-        if not ckpt.get("checkpoint_id"):
-            errors.append("期望 checkpoint_id 非空")
-
-    return errors
+def _group_id_from_eval_case_id(case_id: str) -> str:
+    for suffix in ("_retrieval_", "_agent_"):
+        if suffix in case_id:
+            return case_id.split(suffix)[0]
+    return case_id
 
 
 def _run_sync_case(case: Dict[str, Any], run_agent) -> Dict[str, Any]:
@@ -323,6 +317,24 @@ def run_eval_suite(cases_path: Optional[Path] = None, *, mock: bool = True) -> L
     return [evaluate_case(case) for case in cases]
 
 
+def run_full_eval_suite(
+    *,
+    golden_path: Optional[Path] = None,
+    rag_path: Optional[Path] = None,
+    mock: bool = True,
+    include_rag: bool = True,
+) -> List[EvalResult]:
+    """V4.1.4 — Golden + RAG paraphrase（retrieval + Agent E2E）。"""
+    if mock:
+        configure_mock_mode()
+    results = [evaluate_case(c) for c in load_golden_cases(golden_path)]
+    if include_rag:
+        from eval.rag_eval import run_rag_eval_suite
+
+        results.extend(run_rag_eval_suite(rag_path, mock=False))
+    return results
+
+
 def summarize_results(results: List[EvalResult]) -> Dict[str, Any]:
     passed = sum(1 for r in results if r.passed)
     failed = len(results) - passed
@@ -333,7 +345,8 @@ def summarize_results(results: List[EvalResult]) -> Dict[str, Any]:
             bucket["passed"] += 1
         else:
             bucket["failed"] += 1
-    return {
+
+    summary: Dict[str, Any] = {
         "total": len(results),
         "passed": passed,
         "failed": failed,
@@ -341,21 +354,60 @@ def summarize_results(results: List[EvalResult]) -> Dict[str, Any]:
         "by_category": by_category,
     }
 
+    rag_results = [r for r in results if r.path == "retrieval" or r.category == "rag_paraphrase"]
+    if rag_results:
+        from eval.rag_eval import summarize_rag_metrics
+
+        summary["rag_metrics"] = summarize_rag_metrics(rag_results)
+
+    return summary
+
 
 def format_markdown_report(results: List[EvalResult], summary: Dict[str, Any]) -> str:
     lines = [
-        "# FinAgent Eval Report (V2.4)",
+        "# FinAgent Eval Report (V4.1.7 Eval 2.0 + Rerank + Grounding + Baseline)",
         "",
         f"- Total: **{summary['total']}**",
         f"- Passed: **{summary['passed']}**",
         f"- Failed: **{summary['failed']}**",
         f"- Pass rate: **{summary['pass_rate']}%**",
         "",
-        "## By category",
-        "",
-        "| Category | Passed | Failed |",
-        "|----------|--------|--------|",
     ]
+
+    rag_metrics = summary.get("rag_metrics")
+    if rag_metrics:
+        lines.extend(
+            [
+                "## RAG Paraphrase Metrics",
+                "",
+                f"- Retrieval Recall pass rate: **{rag_metrics['retrieval_pass_rate']}%** "
+                f"({rag_metrics['retrieval_passed']}/{rag_metrics['retrieval_total']})",
+                f"- Precision@1 pass rate: **{rag_metrics.get('precision_at_1_pass_rate', 0)}%**",
+                f"- MRR@K average: **{rag_metrics.get('mrr_at_k_avg', 0)}**",
+                f"- Grounding pass rate: **{rag_metrics.get('grounding_pass_rate', 0)}%**",
+                f"- Agent E2E pass rate: **{rag_metrics['agent_pass_rate']}%** "
+                f"({rag_metrics['agent_passed']}/{rag_metrics['agent_total']})",
+                "",
+                "| Intent Group | Retrieval | Agent E2E |",
+                "|--------------|-----------|-----------|",
+            ]
+        )
+        for gid, rates in sorted(rag_metrics.get("by_group", {}).items()):
+            r_rate = rates.get("retrieval_pass_rate")
+            a_rate = rates.get("agent_pass_rate")
+            r_cell = f"{r_rate}%" if r_rate is not None else "—"
+            a_cell = f"{a_rate}%" if a_rate is not None else "—"
+            lines.append(f"| {gid} | {r_cell} | {a_cell} |")
+        lines.append("")
+
+    lines.extend(
+        [
+            "## By category",
+            "",
+            "| Category | Passed | Failed |",
+            "|----------|--------|--------|",
+        ]
+    )
     for cat, counts in sorted(summary["by_category"].items()):
         lines.append(f"| {cat} | {counts['passed']} | {counts['failed']} |")
 
@@ -374,7 +426,7 @@ def write_reports(results: List[EvalResult], output_dir: Path) -> Dict[str, Path
     output_dir.mkdir(parents=True, exist_ok=True)
     summary = summarize_results(results)
     payload = {
-        "version": "2.4",
+        "version": "4.1.7",
         "summary": summary,
         "results": [r.to_dict() for r in results],
     }

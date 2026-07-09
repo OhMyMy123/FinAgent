@@ -37,9 +37,10 @@ class SearchDocument:
     score: float
     chunk_index: int = 0
     retrieval_method: str = "keyword"
+    recall_score: float | None = None
 
     def to_api_dict(self) -> Dict[str, Any]:
-        return {
+        payload = {
             "id": self.id,
             "doc_id": self.doc_id,
             "chunk_id": self.chunk_id,
@@ -50,6 +51,9 @@ class SearchDocument:
             "chunk_index": self.chunk_index,
             "retrieval_method": self.retrieval_method,
         }
+        if self.recall_score is not None:
+            payload["recall_score"] = self.recall_score
+        return payload
 
 
 def search_result_payload(
@@ -58,11 +62,13 @@ def search_result_payload(
     *,
     retrieval_method: str = "keyword",
     rag_backend: str = "keyword",
+    rerank_applied: bool = False,
 ) -> Dict[str, Any]:
     return {
         "query": query,
         "count": len(documents),
         "rag_backend": rag_backend,
         "retrieval_method": retrieval_method,
+        "rerank_applied": rerank_applied,
         "documents": [d.to_api_dict() for d in documents],
     }

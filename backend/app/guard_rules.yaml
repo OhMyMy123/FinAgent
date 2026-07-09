@@ -31,6 +31,8 @@ scenes:
     required_disclaimer: "以上内容来自内部业务手册"
     require_tool: search_teller_knowledge
     require_citation_marker: "【来源："
+    require_grounding: true
+    grounding_min_overlap: 0.08
     forbidden_reply_phrases:
       - 可以不做双录
       - 随便办理

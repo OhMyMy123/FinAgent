@@ -5,6 +5,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List
 
+from app.tools.access_gate import require_tool_access
+
 DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "wealth_products.json"
 
 
@@ -20,6 +22,9 @@ def search_wealth_products(
     limit: int = 3,
 ) -> Dict[str, Any]:
     """检索理财产品（Mock）。"""
+    denied = require_tool_access("search_wealth_products")
+    if denied:
+        return denied
     products = _load_products()
     filtered = products
 
@@ -49,9 +54,16 @@ def search_wealth_products(
         filtered = [p for _, p in sorted(scored, key=lambda x: -x[0])] if scored else filtered
 
     result = filtered[:limit]
-    return {
+    payload = {
         "query": query,
         "risk_level": risk_level,
         "count": len(result),
         "products": result,
     }
+    from app.audit.recorder import record_tool_invoke
+
+    record_tool_invoke(
+        "search_wealth_products",
+        {"query": query, "risk_level": risk_level, "limit": limit},
+    )
+    return payload

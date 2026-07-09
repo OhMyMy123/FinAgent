@@ -8,6 +8,12 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
 from app.config import settings
+from app.rag.citations import (
+    documents_to_citations,
+    extract_rag_meta,
+    parse_kb_tool_payload,
+    summarize_rag_tool_result,
+)
 from app.schemas import ToolCallRecord
 from app.session_store import append_turn_history, get_history, save_history
 from app.tools.kbase import search_teller_knowledge
@@ -46,7 +52,9 @@ def _build_tools():
     ]
 
 
-def _summarize_tool_result(result: str) -> str:
+def _summarize_tool_result(result: str, tool_name: str = "") -> str:
+    if tool_name == "search_teller_knowledge":
+        return summarize_rag_tool_result(result)
     try:
         data = json.loads(result)
     except json.JSONDecodeError:
@@ -55,6 +63,16 @@ def _summarize_tool_result(result: str) -> str:
     if not docs:
         return "未命中知识库"
     return f"命中 {len(docs)} 条：{docs[0].get('title', '')}"
+
+
+def _kb_tool_record(name: str, args: dict, raw: str) -> ToolCallRecord:
+    citations, rag_meta = parse_kb_tool_payload(raw)
+    return ToolCallRecord(
+        name=name,
+        args=args,
+        result_summary=summarize_rag_tool_result(raw) if raw else "未命中知识库",
+        rag_meta=rag_meta,
+    )
 
 
 def _extract_tool_calls(messages: list, since_index: int = 0) -> Tuple[List[ToolCallRecord], List[dict]]:
@@ -75,20 +93,20 @@ def _extract_tool_calls(messages: list, since_index: int = 0) -> Tuple[List[Tool
             if not isinstance(args, dict):
                 args = {"input": args}
             raw = tool_results.get(tc.get("id", ""), "")
-            records.append(
-                ToolCallRecord(
-                    name=name,
-                    args=args,
-                    result_summary=_summarize_tool_result(raw),
+            if name == "search_teller_knowledge":
+                records.append(_kb_tool_record(name, args, raw))
+            else:
+                records.append(
+                    ToolCallRecord(
+                        name=name,
+                        args=args,
+                        result_summary=_summarize_tool_result(raw, name),
+                    )
                 )
-            )
             if raw and name == "search_teller_knowledge":
                 try:
                     data = json.loads(raw)
-                    for doc in data.get("documents", []):
-                        citations.append(
-                            {"id": doc["id"], "title": doc["title"], "category": doc.get("category", "")}
-                        )
+                    citations.extend(documents_to_citations(data.get("documents", [])))
                 except json.JSONDecodeError:
                     pass
     return records, citations
@@ -130,20 +148,31 @@ def _format_mock_reply(docs: List[dict]) -> str:
 
 def run_mock_turn(message: str, session_id: str) -> Tuple[str, List[ToolCallRecord], List[dict]]:
     result = search_teller_knowledge(message, top_k=3)
+    if result.get("code") == "tool_forbidden":
+        err = str(result.get("error") or "Tool 无权限")
+        return (
+            f"{err}\n\n{TELLER_DISCLAIMER}",
+            [
+                ToolCallRecord(
+                    name="search_teller_knowledge",
+                    args={"query": message, "top_k": 3},
+                    result_summary=err,
+                    denied=True,
+                )
+            ],
+            [],
+        )
     raw = json.dumps(result, ensure_ascii=False)
     docs = result.get("documents", [])
     tool_calls = [
-        ToolCallRecord(
-            name="search_teller_knowledge",
-            args={"query": message, "top_k": 3},
-            result_summary=_summarize_tool_result(raw),
+        _kb_tool_record(
+            "search_teller_knowledge",
+            {"query": message, "top_k": 3},
+            raw,
         )
     ]
-    citations = [{"id": d["id"], "title": d["title"], "category": d.get("category", "")} for d in docs]
+    citations = documents_to_citations(docs)
     reply = _format_mock_reply(docs)
-    return reply, tool_calls, citations
-
-
     return reply, tool_calls, citations
 
 
@@ -183,23 +212,23 @@ async def _astream_llm_turn(
             args = data.get("input", {})
             if not isinstance(args, dict):
                 args = {"input": args}
+            rag_meta = None
+            if tool_name == "search_teller_knowledge":
+                try:
+                    rag_meta = extract_rag_meta(json.loads(str(output)))
+                except json.JSONDecodeError:
+                    rag_meta = None
             yield {
                 "type": "tool",
                 "name": tool_name,
                 "args": args,
-                "result_summary": _summarize_tool_result(str(output)),
+                "result_summary": _summarize_tool_result(str(output), tool_name),
+                "rag_meta": rag_meta,
             }
             if tool_name == "search_teller_knowledge":
                 try:
                     payload = json.loads(str(output))
-                    for doc in payload.get("documents", []):
-                        citations.append(
-                            {
-                                "id": doc["id"],
-                                "title": doc["title"],
-                                "category": doc.get("category", ""),
-                            }
-                        )
+                    citations.extend(documents_to_citations(payload.get("documents", [])))
                 except json.JSONDecodeError:
                     pass
         elif kind == "on_chain_end":
@@ -219,7 +248,7 @@ async def _astream_llm_turn(
         "scene": "teller",
         "mode": "llm",
         "guard_passed": True,
-        "guard_notes": "柜员场景暂不启用数值 Guard",
+        "guard_notes": "",
         "citations": citations,
         "tool_calls": [tc.model_dump() for tc in tool_calls],
         "reply": reply,
@@ -236,6 +265,8 @@ async def _astream_mock_turn(
             "name": tc.name,
             "args": tc.args,
             "result_summary": tc.result_summary,
+            "rag_meta": tc.rag_meta,
+            "denied": tc.denied,
         }
     async for token in emit_text_tokens(reply, chunk_size=2, delay_seconds=0.03):
         yield token
@@ -245,7 +276,7 @@ async def _astream_mock_turn(
         "scene": "teller",
         "mode": "mock",
         "guard_passed": True,
-        "guard_notes": "Mock RAG 检索 + 模板回复",
+        "guard_notes": "",
         "citations": citations,
         "tool_calls": [tc.model_dump() for tc in tool_calls],
         "reply": reply,
@@ -287,16 +318,14 @@ def run_teller_turn(message: str, session_id: str) -> Dict[str, Any]:
         reply, tool_calls, citations = run_mock_turn(message, session_id)
         append_turn_history(session_id, message, reply)
         mode = "mock"
-        guard_notes = "Mock RAG 检索 + 模板回复"
     else:
         reply, tool_calls, citations = run_llm_turn(message, session_id)
         mode = "llm"
-        guard_notes = "柜员场景暂不启用数值 Guard"
     return {
         "reply": reply,
         "tool_calls": tool_calls,
         "guard_passed": True,
-        "guard_notes": guard_notes,
+        "guard_notes": "",
         "mode": mode,
         "citations": citations,
         "handoff": False,

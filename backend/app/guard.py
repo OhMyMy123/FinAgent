@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set
 
 from app.guard_rules import get_scene_guard_rules, load_guard_rules
+from app.rag.grounding_guard import DISCLAIMER_FALLBACK
 from app.schemas import ToolCallRecord
 
 DISCLAIMER = "以上信息仅供参考，具体以账单为准。"
@@ -258,7 +259,7 @@ def validate_scene_reply(
         if facts:
             reply = format_safe_reply(facts, user_message, scene_id)
         elif scene_id == "teller" and tool_calls:
-            reply = _teller_safe_fallback(tool_calls, scene_rules)
+            reply = _teller_safe_fallback(tool_calls, scene_rules, citations)
         elif tool_calls:
             reply = _generic_tool_fallback(scene_id, tool_calls, scene_rules)
         else:
@@ -281,7 +282,24 @@ def validate_scene_reply(
             passed = False
             notes.append("柜员回复缺少 RAG 引用溯源")
             if tool_calls:
-                reply = _teller_safe_fallback(tool_calls, scene_rules)
+                reply = _teller_safe_fallback(tool_calls, scene_rules, citations)
+
+    if scene_id == "teller" and scene_rules.require_grounding and tool_calls:
+        from app.rag.grounding_guard import validate_rag_grounding
+
+        min_overlap = scene_rules.grounding_min_overlap or None
+        grounding = validate_rag_grounding(
+            reply,
+            tool_calls,
+            citations,
+            min_overlap=min_overlap,
+            disclaimer=scene_rules.required_disclaimer or DISCLAIMER_FALLBACK,
+        )
+        if not grounding.passed:
+            passed = False
+            notes.extend(grounding.violations)
+            if grounding.safe_reply:
+                reply = grounding.safe_reply
 
     reply, disclaimer_added = _ensure_disclaimer(reply, scene_id)
     if disclaimer_added:
@@ -308,10 +326,15 @@ def validate_scene_reply(
     )
 
 
-def _teller_safe_fallback(tool_calls: List[ToolCallRecord], scene_rules) -> str:
-    summary = tool_calls[0].result_summary if tool_calls else "未检索到知识库"
+def _teller_safe_fallback(
+    tool_calls: List[ToolCallRecord],
+    scene_rules,
+    citations: Optional[List[dict]] = None,
+) -> str:
+    from app.rag.grounding_guard import build_grounded_teller_reply
+
     disclaimer = scene_rules.required_disclaimer or "以上内容来自内部业务手册，具体操作以最新制度及主管复核为准。"
-    return f"根据业务手册检索结果：{summary}\n\n【来源：业务手册检索】\n\n{disclaimer}"
+    return build_grounded_teller_reply(tool_calls, citations, disclaimer)
 
 
 def _generic_tool_fallback(scene_id: str, tool_calls: List[ToolCallRecord], scene_rules) -> str:

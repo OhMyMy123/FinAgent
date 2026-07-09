@@ -56,6 +56,8 @@ def _state_to_result(state: WorkflowGraphState) -> Dict[str, Any]:
         "agents_used": state.get("agents_used") or (wf.agents if wf else []),
         "current_agent": state.get("current_agent"),
         "step_outputs": state.get("step_outputs") or {},
+        "awaiting_confirmation": state.get("awaiting_confirmation", False),
+        "pending_action": state.get("pending_action"),
     }
 
 
@@ -148,6 +150,8 @@ async def astream_workflow_turn(
         "guard_passed": result.get("guard_passed", True),
         "guard_notes": result.get("guard_notes", ""),
         "handoff": result.get("handoff", False),
+        "awaiting_confirmation": result.get("awaiting_confirmation", False),
+        "pending_action": result.get("pending_action"),
         "citations": result.get("citations", []),
         "tool_calls": result.get("tool_calls", []),
         "reply": reply,
