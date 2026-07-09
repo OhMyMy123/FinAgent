@@ -7,6 +7,15 @@ from app.main import app
 from app.session_store import clear_session
 
 
+def make_test_settings():
+    """测试用 Settings：关闭 .env 中的 Java Tool URL，避免连不上 8080。"""
+    import app.config as config_mod
+
+    s = config_mod.Settings()
+    s.java_tool_base_url = ""
+    return s
+
+
 @pytest.fixture(autouse=True)
 def isolate_test_env(monkeypatch, request):
     """默认关闭 Java Tool / Redis，避免 .env 导致测试连不上外部服务。"""
@@ -18,7 +27,9 @@ def isolate_test_env(monkeypatch, request):
     from app.checkpoint import reset_langgraph_checkpointer
     from app.orchestrator import reset_orchestrator_graph
 
-    monkeypatch.setattr(config_mod, "settings", config_mod.Settings(), raising=False)
+    # backend/.env 中 JAVA_TOOL_BASE_URL 会通过 dotenv 文件优先加载，测试需显式关闭
+    test_settings = make_test_settings()
+    monkeypatch.setattr(config_mod, "settings", test_settings, raising=False)
     reset_langgraph_checkpointer()
     reset_orchestrator_graph()
     from app.workflows.runner import reset_workflow_graph
@@ -45,7 +56,7 @@ def mock_mode(monkeypatch):
     import app.config as config_mod
     from app.workflows.workflow_llm import clear_workflow_llm_cache
 
-    s = config_mod.Settings()
+    s = make_test_settings()
     monkeypatch.setattr(config_mod, "settings", s, raising=False)
     monkeypatch.setattr(cc_mod, "settings", s, raising=False)
     monkeypatch.setattr(teller_mod, "settings", s, raising=False)

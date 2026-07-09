@@ -84,4 +84,4 @@ def test_full_eval_suite_includes_rag(mock_mode):
 def test_health_version_415(client):
     resp = client.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json()["version"] == "4.3.0"
+    assert resp.json()["version"] == "4.5.0"

@@ -1,4 +1,4 @@
-"""V4.1.2 �?柜员 RAG Hybrid + Chroma 测试"""
+"""V4.1.2 — 柜员 RAG Hybrid + Chroma 测试"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from app.rag.chroma_store import rebuild_chroma_index
 from app.rag.vector_index import chroma_ready, get_active_vector_index
 from app.rag.vector_retriever import search_chunks_vector
 from app.tools.kbase import search_teller_knowledge
+from tests.conftest import make_test_settings
 
 
 def test_rrf_fuse_prefers_both_lists():
@@ -78,7 +79,7 @@ def test_chroma_build_and_search(tmp_path, monkeypatch):
         collection_name="test_kb",
     )
 
-    s = config_mod.Settings()
+    s = make_test_settings()
     s.rag_vector_store = "chroma"
     s.rag_chroma_path = str(chroma_dir)
     s.rag_chroma_collection = "test_kb"
@@ -113,14 +114,14 @@ def test_hybrid_search_backend(monkeypatch, tmp_path):
         output_path=emb_path,
     )
 
-    s = config_mod.Settings()
+    s = make_test_settings()
     s.rag_backend = "hybrid"
     s.rag_vector_store = "json"
     s.rag_embeddings_path = str(emb_path)
     monkeypatch.setattr(config_mod, "settings", s, raising=False)
     clear_rag_cache()
 
-    result = search_teller_knowledge("大额取款需要预约吗�?, top_k=2)
+    result = search_teller_knowledge("大额取款需要预约吗？", top_k=2)
     assert result["rag_backend"] == "hybrid"
     assert result["retrieval_method"] in (
         "hybrid",
@@ -136,7 +137,7 @@ def test_hybrid_vector_failure_fallback_keyword(monkeypatch):
     import app.config as config_mod
     from app.rag.retriever import clear_rag_cache
 
-    s = config_mod.Settings()
+    s = make_test_settings()
     s.rag_backend = "hybrid"
     s.rag_vector_store = "json"
     s.rag_embeddings_path = "/nonexistent/embeddings.json"
@@ -149,7 +150,7 @@ def test_hybrid_vector_failure_fallback_keyword(monkeypatch):
     )
 
     chunks = list(load_chunks())
-    docs, method = search_chunks_hybrid("大额取款需要预约吗�?, chunks, top_k=2)
+    docs, method = search_chunks_hybrid("大额取款需要预约吗？", chunks, top_k=2)
     assert method == "hybrid_keyword_fallback"
     assert docs[0].chunk_id == "kb_001#0"
 
@@ -158,7 +159,7 @@ def test_v412_health_fields(client, mock_mode):
     res = client.get("/api/health")
     assert res.status_code == 200
     data = res.json()
-    assert data["version"] == "4.3.0"
+    assert data["version"] == "4.5.0"
     assert data["rag_vector_store"] == "json"
     assert data["rag_vector_ready"] is True
     assert "rag_chroma_ready" in data

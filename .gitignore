@@ -5,6 +5,7 @@ __pycache__/
 venv/
 backend/.env
 backend/eval-reports/
+backend/app/data/audit/
 backend/app/data/chroma_teller/
 backend/app/data/chroma_teller_scale/
 
@@ -31,3 +32,6 @@ frontend/dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# 误创建于仓库根目录（正确路径为 backend/app/）
+/app/

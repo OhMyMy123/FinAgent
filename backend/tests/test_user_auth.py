@@ -10,6 +10,7 @@ from app.session_store import clear_session, touch_session
 from app.user_auth.jwt_tokens import create_access_token
 from app.user_auth.models import CurrentUser
 from app.user_auth.users import authenticate_user
+from tests.conftest import make_test_settings
 
 WEALTH_AUTO_MSG = "\u6211\u670910\u4e07\u95f2\u94b1\u600e\u4e48\u7a33\u5065\u7406\u8d22\uff1f"
 TELLER_MSG = "\u5927\u989d\u53d6\u6b3e\u9700\u8981\u9884\u7ea6\u5417\uff1f"
@@ -22,11 +23,13 @@ def jwt_env(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("MOCK_AGENT", "true")
     monkeypatch.delenv("FINAGENT_API_KEY", raising=False)
+    monkeypatch.delenv("JAVA_TOOL_BASE_URL", raising=False)
     import app.agents.credit_card as cc_mod
     import app.agents.teller as teller_mod
     import app.config as config_mod
+    from tests.conftest import make_test_settings
 
-    s = config_mod.Settings()
+    s = make_test_settings()
     monkeypatch.setattr(config_mod, "settings", s, raising=False)
     monkeypatch.setattr(cc_mod, "settings", s, raising=False)
     monkeypatch.setattr(teller_mod, "settings", s, raising=False)
@@ -109,7 +112,7 @@ def test_customer_auto_credit_card_still_allowed(jwt_env, client):
         headers=_auth_header(token),
     )
     assert r.status_code == 200
-    assert "8520" in r.json()["reply"]
+    assert "8520" in r.json()["reply"].replace(",", "")
     clear_session("cust-cc-auto")
 
 
@@ -163,7 +166,7 @@ def test_auth_me(jwt_env, client):
 
 def test_health_exposes_auth_mode(jwt_env, client):
     data = client.get("/api/health").json()
-    assert data["version"] == "4.3.0"
+    assert data["version"] == "4.5.0"
     assert data["jwt_enabled"] is True
     assert data["auth_mode"] == "jwt"
 
@@ -172,7 +175,8 @@ def test_api_key_still_works_with_jwt_and_api_key(jwt_env, monkeypatch, client):
     monkeypatch.setenv("FINAGENT_API_KEY", "service-key-v42")
     import app.config as config_mod
 
-    s = config_mod.Settings()
+    s = make_test_settings()
+    s.finagent_api_key = "service-key-v42"
     monkeypatch.setattr(config_mod, "settings", s, raising=False)
     r = client.post(
         "/api/chat",

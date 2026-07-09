@@ -2,6 +2,8 @@
 
 Monorepo 全栈项目：**Python AI 后端 + React 前端 + Java Tool 服务**。
 
+**环境要求**：Python **3.10+**（后端依赖 `typing.TypedDict`、Pydantic v2、LangGraph 等；3.7 无法运行测试）。
+
 - **C 端**：信用卡账单 / 交易查询 + 多 Agent 工作流
 - **B 端**：网点柜员知识助手（RAG）
 - **V2.2**：**YAML 场景插件** — 新增场景只需加 `backend/scenes/*.yaml`
@@ -25,6 +27,41 @@ Monorepo 全栈项目：**Python AI 后端 + React 前端 + Java Tool 服务**�
 - **V4.5.0**：**Guard HITL** — 高风险 Tool 二次确认、转人工自动工单、前端确认卡片
 
 > 未来规划见 [ROADMAP.md](ROADMAP.md)
+
+## 当前版本速览（V4.5）
+
+| 能力 | 说明 |
+|------|------|
+| 场景 | 信用卡 / 柜员 RAG / 理财插件（YAML 注册） |
+| 编排 | LangGraph + 3 条多 Agent 工作流 + LLM/关键词路由 |
+| RAG | keyword / vector / **hybrid RRF** + Chroma + rerank + **Grounding Guard** + chunk 引用 |
+| 安全 | JWT 用户鉴权、场景 ACL、Tool ACL、SQLite 审计 |
+| HITL | 高风险 Tool 二次确认、`POST /api/chat/confirm`、转人工自动工单 |
+| Eval | Golden + RAG paraphrase + Recall 基线（CI 产出报告） |
+
+### Demo 账号（`AUTH_MODE=jwt` 时）
+
+| 用户名 | 密码 | 角色 | 典型场景 |
+|--------|------|------|----------|
+| customer | customer123 | customer | 信用卡、分期、还款日调整 |
+| teller | teller123 | teller | 柜员 RAG |
+| admin | admin123 | admin | 全场景 + 审计日志面板 |
+
+### 推荐体验问题
+
+| 场景 | 示例 |
+|------|------|
+| 信用卡账单 | 查 2026-05 账单 |
+| 异常分析工作流 | 这月账单有没有异常消费？ |
+| 分期 + HITL | 京东那笔消费分 6 期（需点确认） |
+| 还款日 + HITL | 还款日能改到 15 号吗？ |
+| 柜员 RAG | 大额取款需要预约吗？ |
+| 转人工 | 我要转人工投诉 |
+| 理财（admin） | 我有 10 万闲钱怎么稳健理财？ |
+
+### V5.0 语料准备（进行中）
+
+公开 PDF/HTML 放入 `backend/app/data/corpus/raw/`（见该目录 README）。**尚未实现 ingest 脚本**，放文件后不会自动进 RAG；当前柜员 KB 仍为 demo 6 条（`teller_kb.json`）。
 
 ## V2.2 场景插件架构
 
@@ -95,20 +132,27 @@ python -m eval.run_eval --output eval-reports
 
 | 接口 | 说明 |
 |------|------|
-| `GET /api/health` | 版本 4.1.1、workflow_count、rag_backend、rag_chunk_count、rag_vector_ready |
-| `GET /api/scenes` | 列出 YAML 注册的场景 |
-| `GET /api/workflows` | 列出多 Agent 工作流（V3.3） |
-| `POST /api/chat` | 同步对话（含 request_id、tools_used、guard_violations） |
-| `POST /api/chat/batch` | 批量对话（最多 10 条） |
-| `POST /api/chat/stream` | SSE 流式（含 X-Request-Id） |
-| `GET /api/sessions` | 列出会话摘要 |
-| `GET /api/sessions/{id}` | 会话详情与历史消息 |
-| `DELETE /api/sessions/{id}` | 删除会话（含 LangGraph checkpoint） |
-| `GET /api/checkpoints/{id}` | 查询 LangGraph 线程 checkpoint（V3.2） |
+| `GET /api/health` | 版本 **4.5.0**、`agent_mode`、`mock_agent`、`openai_configured`、`rag_*`、`jwt_enabled`、`audit_enabled`、`hitl_enabled` 等 |
+| `POST /api/auth/login` | 用户登录，返回 JWT |
+| `GET /api/auth/me` | 当前用户信息 |
+| `GET /api/auth/tools` | 当前角色可用 Tool 列表 |
+| `GET /api/scenes` | YAML 注册场景 |
+| `GET /api/workflows` | 多 Agent 工作流列表 |
+| `POST /api/chat` | 同步对话（`request_id`、`tools_used`、`routing_method`、`citations`、`awaiting_confirmation`） |
+| `POST /api/chat/stream` | SSE 流式 |
+| `POST /api/chat/batch` | 批量对话（≤10） |
+| `POST /api/chat/confirm` | V4.5 HITL 确认/取消 |
+| `GET /api/sessions` | 会话列表 |
+| `GET/DELETE /api/sessions/{id}` | 会话详情/删除 |
+| `GET /api/checkpoints/{id}` | LangGraph checkpoint |
+| `GET /api/audit/events` | 审计事件（admin） |
 
-鉴权（可选）：配置 `FINAGENT_API_KEY` 后，除 `/api/health` 外请求头需带 `Authorization: Bearer <key>`。
+鉴权：
 
-OpenAPI 文档：http://127.0.0.1:8000/docs
+- **JWT**（推荐）：`JWT_SECRET` + `AUTH_MODE=jwt`，除 `/api/health` 外需 `Authorization: Bearer <token>`
+- **服务 API Key**（可选）：`FINAGENT_API_KEY`，可与 JWT 并存
+
+OpenAPI：http://127.0.0.1:8000/docs
 
 ## 如何新增 YAML 场景
 
@@ -143,9 +187,11 @@ OpenAPI 文档：http://127.0.0.1:8000/docs
 - **V4.1.5**：Rerank 精排（heuristic + Precision@1）✅
 - **V4.1.6**：Grounding Guard（回复锚定 chunk + 硬性表述校验）✅
 - **V4.1.7**：Recall 基线 + V4.1.x 文档收口 ✅
+- **V4.2.0**：用户级 JWT 鉴权 ✅
 - **V4.3.0**：Tool 权限隔离 ✅
 - **V4.4.0**：审计日志 ✅
 - **V4.5.0**：Guard HITL ✅
+- **V5.0a+**：语料 ingest + 规模实验 + embedding 微调（见 [ROADMAP.md](ROADMAP.md)）
 
 ## V4.5 Guard & Human-in-the-loop
 

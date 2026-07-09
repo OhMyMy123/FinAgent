@@ -153,7 +153,7 @@ def test_v411_health_rag_vector_fields(client, mock_mode):
     res = client.get("/api/health")
     assert res.status_code == 200
     data = res.json()
-    assert data["version"] == "4.1.1"
+    assert data["version"] == "4.5.0"
     assert data["rag_backend"] == "keyword"
     assert data["rag_chunk_count"] >= 6
     assert data["rag_vector_ready"] is True

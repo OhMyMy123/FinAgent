@@ -21,13 +21,15 @@ def mock_env(monkeypatch):
     monkeypatch.setenv("MOCK_AGENT", "true")
     monkeypatch.setenv("HITL_ENABLED", "true")
     monkeypatch.delenv("FINAGENT_API_KEY", raising=False)
+    monkeypatch.delenv("JAVA_TOOL_BASE_URL", raising=False)
 
     import app.agents.credit_card as cc_mod
     import app.agents.teller as teller_mod
     import app.config as config_mod
     from app.hitl.rules import load_hitl_rules
+    from tests.conftest import make_test_settings
 
-    s = config_mod.Settings()
+    s = make_test_settings()
     monkeypatch.setattr(config_mod, "settings", s, raising=False)
     monkeypatch.setattr(cc_mod, "settings", s, raising=False)
     monkeypatch.setattr(teller_mod, "settings", s, raising=False)

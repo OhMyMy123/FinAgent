@@ -29,13 +29,15 @@ def jwt_env(monkeypatch):
     monkeypatch.setenv("AUDIT_ENABLED", "true")
     monkeypatch.setenv("AUDIT_DB_PATH", str(audit_path))
     monkeypatch.delenv("FINAGENT_API_KEY", raising=False)
+    monkeypatch.delenv("JAVA_TOOL_BASE_URL", raising=False)
 
     import app.agents.credit_card as cc_mod
     import app.agents.teller as teller_mod
     import app.config as config_mod
     from app.audit.recorder import init_audit_from_settings
+    from tests.conftest import make_test_settings
 
-    s = config_mod.Settings()
+    s = make_test_settings()
     monkeypatch.setattr(config_mod, "settings", s, raising=False)
     monkeypatch.setattr(cc_mod, "settings", s, raising=False)
     monkeypatch.setattr(teller_mod, "settings", s, raising=False)

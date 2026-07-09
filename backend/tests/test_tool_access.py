@@ -1,4 +1,4 @@
-"""V4.3 ? Tool ACL ??"""
+"""V4.3 — Tool ACL 测试"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from app.user_auth.models import CurrentUser
 from app.user_auth.tool_access import list_allowed_tools, tool_allowed, tool_access_denied_response
 from app.user_auth.tool_context import clear_current_tool_user, set_current_tool_user
 from app.user_auth.users import authenticate_user
+from tests.conftest import make_test_settings
 
 
 @pytest.fixture
@@ -24,7 +25,7 @@ def jwt_env(monkeypatch):
     import app.agents.teller as teller_mod
     import app.config as config_mod
 
-    s = config_mod.Settings()
+    s = make_test_settings()
     monkeypatch.setattr(config_mod, "settings", s, raising=False)
     monkeypatch.setattr(cc_mod, "settings", s, raising=False)
     monkeypatch.setattr(teller_mod, "settings", s, raising=False)
@@ -89,11 +90,11 @@ def test_customer_chat_bill_ok(jwt_env, client):
     token = login.json()["access_token"]
     r = client.post(
         "/api/chat",
-        json={"message": "??026-05??", "session_id": "tool-acl-cc", "scene": "auto"},
+        json={"message": "查2026-05账单", "session_id": "tool-acl-cc", "scene": "auto"},
         headers=_auth_header(token),
     )
     assert r.status_code == 200
-    assert "8520" in r.json()["reply"]
+    assert "8520" in r.json()["reply"].replace(",", "")
     tools = [t["name"] for t in r.json()["tool_calls"]]
     assert "get_bill_summary" in tools
 
@@ -112,5 +113,5 @@ def test_auth_tools_api(jwt_env, client):
 
 def test_health_exposes_tool_acl(jwt_env, client):
     data = client.get("/api/health").json()
-    assert data["version"] == "4.3.0"
+    assert data["version"] == "4.5.0"
     assert data["tool_acl_enabled"] is True
