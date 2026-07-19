@@ -113,4 +113,4 @@ def test_teller_mock_turn_exposes_rich_citations(monkeypatch):
 def test_health_version_413(client):
     resp = client.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json()["version"] == "4.5.0"
+    assert resp.json()["version"] == "5.7.0"

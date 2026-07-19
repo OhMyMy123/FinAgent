@@ -166,7 +166,7 @@ def test_auth_me(jwt_env, client):
 
 def test_health_exposes_auth_mode(jwt_env, client):
     data = client.get("/api/health").json()
-    assert data["version"] == "4.5.0"
+    assert data["version"] == "5.7.0"
     assert data["jwt_enabled"] is True
     assert data["auth_mode"] == "jwt"
 

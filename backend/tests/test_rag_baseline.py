@@ -58,7 +58,7 @@ def test_write_baseline_reports(tmp_path, mock_mode):
     assert paths["json"].exists()
     assert paths["markdown"].exists()
     data = json.loads(paths["json"].read_text(encoding="utf-8"))
-    assert data["version"] == "4.5.0"
+    assert data["version"] == "5.7.0"
     assert len(data["profiles"]) == 2
     md = paths["markdown"].read_text(encoding="utf-8")
     assert "Hybrid + Rerank" in md
@@ -71,4 +71,4 @@ def test_health_version_417():
     from app.main import app
 
     client = TestClient(app)
-    assert client.get("/api/health").json()["version"] == "4.5.0"
+    assert client.get("/api/health").json()["version"] == "5.7.0"

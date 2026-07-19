@@ -163,6 +163,41 @@ def resolve_scene(message: str, scene: str = "auto") -> str:
     return get_default_scene_id()
 
 
+def resolve_scene_among(
+    message: str,
+    allowed_scene_ids: set[str],
+    *,
+    role_fallback: Optional[str] = None,
+) -> str:
+    """在允许的场景集合内做关键词路由（用于 JWT 角色 ACL）。"""
+    load_scenes()
+    if "*" in allowed_scene_ids:
+        return resolve_scene(message, "auto")
+
+    matched: List[SceneDefinition] = []
+    for definition in _registry.values():
+        if definition.id not in allowed_scene_ids:
+            continue
+        if any(kw in message for kw in definition.route_keywords):
+            matched.append(definition)
+
+    if matched:
+        return max(matched, key=lambda s: s.route_priority).id
+
+    if role_fallback and role_fallback in allowed_scene_ids and role_fallback in _registry:
+        return role_fallback
+
+    for sid in ("teller", "credit_card", "wealth"):
+        if sid in allowed_scene_ids and sid in _registry:
+            return sid
+
+    for sid in allowed_scene_ids:
+        if sid != "auto" and sid in _registry:
+            return sid
+
+    return get_default_scene_id()
+
+
 def match_mock_rule(scene: SceneDefinition, message: str) -> Optional[MockRule]:
     default_rule: Optional[MockRule] = None
     for rule in scene.mock_rules:

@@ -9,6 +9,11 @@ from langgraph.graph import END, StateGraph
 from app.agents.credit_card import astream_credit_card_turn, run_credit_card_turn
 from app.agents.plugin import astream_plugin_turn, run_plugin_turn
 from app.agents.teller import astream_teller_turn, run_teller_turn
+from app.cache.semantic_cache import (
+    lookup_semantic_cache,
+    should_cache_result,
+    store_semantic_cache,
+)
 from app.checkpoint import get_thread_checkpoint, thread_config
 from app.config import settings
 from app.guard import check_user_input, validate_scene_reply
@@ -16,7 +21,7 @@ from app.hitl.context import set_hitl_context
 from app.hitl.handoff import enrich_handoff_response
 from app.scene_registry import get_scene, resolve_scene
 from app.schemas import ToolCallRecord
-from app.session_store import touch_session
+from app.session_store import append_turn_history, get_session_user_id, touch_session
 from app.workflows.llm_router import WorkflowRouteResult, apply_route_to_result, resolve_workflow
 from app.workflows.runner import astream_workflow_turn, run_workflow
 
@@ -25,6 +30,7 @@ class OrchestratorState(TypedDict, total=False):
     message: str
     session_id: str
     scene: str
+    user_id: str
     resolved_scene: str
     workflow_id: str
     workflow_name: str
@@ -41,6 +47,66 @@ class OrchestratorState(TypedDict, total=False):
     awaiting_confirmation: bool
     pending_action: dict
     handoff_ticket_id: str
+    cache_hit: bool
+    cache_score: float
+
+
+def _resolve_cache_user(sid: str, user_id: Optional[str] = None) -> str:
+    uid = (user_id or "").strip() or (get_session_user_id(sid) or "")
+    return uid.strip() or "anonymous"
+
+
+def _cache_hit_state(cached: Dict[str, Any], mode: str) -> Dict[str, Any]:
+    state = {
+        "reply": cached.get("reply", ""),
+        "tool_calls": cached.get("tool_calls") or [],
+        "guard_passed": cached.get("guard_passed", True),
+        "guard_notes": cached.get("guard_notes", "semantic_cache hit"),
+        "handoff": False,
+        "mode": cached.get("mode") or mode,
+        "citations": cached.get("citations") or [],
+        "cache_hit": True,
+        "cache_score": cached.get("cache_score"),
+        "awaiting_confirmation": False,
+    }
+    if cached.get("workflow_id"):
+        state["workflow_id"] = cached["workflow_id"]
+    if cached.get("workflow_name"):
+        state["workflow_name"] = cached["workflow_name"]
+    if cached.get("agents_used"):
+        state["agents_used"] = cached["agents_used"]
+    if cached.get("routing_method"):
+        state["routing_method"] = cached["routing_method"]
+    if cached.get("routing_reason"):
+        state["routing_reason"] = cached["routing_reason"]
+    return state
+
+
+def _maybe_store_cache(
+    message: str,
+    *,
+    user_id: str,
+    scene: str,
+    result: Dict[str, Any],
+) -> None:
+    if not should_cache_result(result):
+        return
+    store_semantic_cache(
+        message,
+        user_id=user_id,
+        scene=scene,
+        reply=result.get("reply", ""),
+        mode=str(result.get("mode") or "mock"),
+        tool_calls=result.get("tool_calls") or [],
+        citations=result.get("citations") or [],
+        guard_passed=bool(result.get("guard_passed", True)),
+        guard_notes=str(result.get("guard_notes") or ""),
+        workflow_id=result.get("workflow_id"),
+        workflow_name=result.get("workflow_name"),
+        agents_used=result.get("agents_used") or [],
+        routing_method=result.get("routing_method"),
+        routing_reason=result.get("routing_reason"),
+    )
 
 
 def _turn_result_to_state(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -68,6 +134,10 @@ def _turn_result_to_state(result: Dict[str, Any]) -> Dict[str, Any]:
         state["pending_action"] = result.get("pending_action") or {}
     if result.get("handoff_ticket_id"):
         state["handoff_ticket_id"] = result["handoff_ticket_id"]
+    if result.get("cache_hit"):
+        state["cache_hit"] = True
+        if result.get("cache_score") is not None:
+            state["cache_score"] = result["cache_score"]
     return state
 
 
@@ -157,14 +227,24 @@ async def astream_turn(
 
 
 def _route_node(state: OrchestratorState) -> OrchestratorState:
-    resolved = resolve_scene(state["message"], state.get("scene", "auto"))
-    return {"resolved_scene": resolved}
+    from app.observability import observe_span, update_span_output
+
+    with observe_span(
+        "route.resolve_scene",
+        as_type="chain",
+        input={"message": state.get("message", "")[:200], "scene": state.get("scene")},
+    ) as obs:
+        resolved = resolve_scene(state["message"], state.get("scene", "auto"))
+        update_span_output(obs, {"resolved_scene": resolved})
+        return {"resolved_scene": resolved}
 
 
 def _run_scene_node(state: OrchestratorState) -> OrchestratorState:
     message = state["message"]
     scene_id = state["resolved_scene"]
     sid = state["session_id"]
+    cache_user = _resolve_cache_user(sid, state.get("user_id"))
+    mode = "mock" if settings.use_mock_agent else "llm"
 
     input_guard = check_user_input(message, scene_id)
     if input_guard.intercept:
@@ -172,11 +252,17 @@ def _run_scene_node(state: OrchestratorState) -> OrchestratorState:
             sid,
             scene_id,
             input_guard,
-            "mock" if settings.use_mock_agent else "llm",
+            mode,
         )
         if input_guard.handoff:
             intercept = enrich_handoff_response(intercept, message, sid)
         return _turn_result_to_state(intercept)
+
+    cached = lookup_semantic_cache(message, user_id=cache_user, scene=scene_id)
+    if cached:
+        append_turn_history(sid, message, cached["reply"])
+        hit = _cache_hit_state(cached, mode)
+        return _turn_result_to_state(hit)
 
     workflow_id = resolve_workflow(message, scene_id, sid)
     if workflow_id.workflow_id:
@@ -187,6 +273,7 @@ def _run_scene_node(state: OrchestratorState) -> OrchestratorState:
         else:
             result.setdefault("guard_passed", True)
             result.setdefault("guard_notes", "HITL 待确认")
+        _maybe_store_cache(message, user_id=cache_user, scene=scene_id, result=result)
         return _turn_result_to_state(result)
 
     result = dispatch_turn(scene_id, message, sid)
@@ -196,6 +283,7 @@ def _run_scene_node(state: OrchestratorState) -> OrchestratorState:
     else:
         result.setdefault("guard_passed", True)
         result.setdefault("guard_notes", "HITL 待确认")
+    _maybe_store_cache(message, user_id=cache_user, scene=scene_id, result=result)
     return _turn_result_to_state(result)
 
 
@@ -278,6 +366,7 @@ def run_orchestrator(
             "message": message,
             "session_id": sid,
             "scene": scene,
+            "user_id": user_id or "",
         },
         config=thread_config(sid),
     )
@@ -302,6 +391,8 @@ def run_orchestrator(
         "awaiting_confirmation": state.get("awaiting_confirmation", False),
         "pending_action": state.get("pending_action"),
         "handoff_ticket_id": state.get("handoff_ticket_id"),
+        "cache_hit": bool(state.get("cache_hit")),
+        "cache_score": state.get("cache_score"),
     }
 
 
@@ -351,6 +442,34 @@ async def aiter_agent_stream(
         if user_id:
             touch_session(sid, scene=resolved, user_id=user_id)
         yield done_payload
+        return
+
+    cache_user = _resolve_cache_user(sid, user_id)
+    cached = lookup_semantic_cache(message, user_id=cache_user, scene=resolved)
+    if cached:
+        from app.streaming import emit_text_tokens
+
+        yield {
+            "type": "meta",
+            "session_id": sid,
+            "scene": resolved,
+            "mode": cached.get("mode") or mode,
+            "cache_hit": True,
+        }
+        await asyncio.sleep(0)
+        append_turn_history(sid, message, cached["reply"])
+        async for token in emit_text_tokens(cached["reply"], chunk_size=2, delay_seconds=0.02):
+            yield token
+        hit = _cache_hit_state(cached, mode)
+        _persist_turn_checkpoint(sid, message, scene, resolved, hit)
+        if user_id:
+            touch_session(sid, scene=resolved, user_id=user_id)
+        yield {
+            "type": "done",
+            "session_id": sid,
+            "scene": resolved,
+            **hit,
+        }
         return
 
     yield {"type": "meta", "session_id": sid, "scene": resolved, "mode": mode}
@@ -422,6 +541,7 @@ async def aiter_agent_stream(
                 "handoff_ticket_id": done_event.get("handoff_ticket_id"),
             },
         )
+        _maybe_store_cache(message, user_id=cache_user, scene=resolved, result=done_event)
         if user_id:
             touch_session(sid, scene=resolved, user_id=user_id)
         if done_event.get("workflow_id"):

@@ -7,53 +7,46 @@
 ```
 backend/app/data/corpus/
 ├── README.md                 ← 本说明
-├── manifest.json             ← （V5.0 脚本生成）文档清单与 metadata
+├── manifest.json             ← ingest 生成：文档清单与 metadata
+├── extracted/                ← ingest 生成：纯文本抽查（gitignore）
 └── raw/                      ← 你把下载的文件放这里
-    ├── regulatory/           ← 监管规章：人行办法、金规文件等
-    ├── guide/                ← 对外业务指南：开户、结算账户、网点办事指南
+    ├── regulatory/           ← 监管规章
+    ├── guide/                ← 对外业务指南
     └── wealth_pdf/           ← 理财/产品说明书 PDF
 ```
 
-**绝对路径示例（Windows）：**
+## 一键 Ingest（V5.0 已实现）
 
-`D:\AI_project\test2\backend\app\data\corpus\raw\regulatory\`
+在 `backend/` 下（建议 Python 3.10+）：
 
-## 文件怎么放
+```powershell
+# 解析 PDF → scale KB → chunks → hash 向量（离线可跑）
+python scripts/ingest_corpus.py --include-demo --build-vectors --provider hash --store json
 
-| 类型 | 子目录 | 格式建议 | 命名示例 |
-|------|--------|----------|----------|
-| 央行/金规 | `regulatory/` | `.pdf` 或抽成 `.txt` | `pbc_结算账户管理办法.pdf` |
-| 银行业务指南 | `guide/` | `.html` / `.pdf` / `.txt` | `icbc_单位结算账户.html` |
-| 理财产品说明书 | `wealth_pdf/` | `.pdf` | `boc_AMSYLJ01_产品说明书.pdf` |
+# 若有 OpenAI/百炼 Embedding Key，质量更好：
+# python scripts/ingest_corpus.py --include-demo --build-vectors --provider openai --store json
+```
 
-- 保持**原文件名**或加简短前缀即可，避免中文乱码时可改用拼音+日期。
-- 同一主题多版本可以都保留（有利于测 recall / 去重）。
-- **不要**放入来源不明的「内部培训手册」。
+产物：
 
-## 体量建议（V5.0 规模实验）
+| 文件 | 说明 |
+|------|------|
+| `corpus/manifest.json` | 成功/失败、类别统计、字符数 |
+| `data/teller_kb_scale.json` | 扩展知识库（可含 demo 6 条） |
+| `data/teller_kb_scale_chunks.json` | chunk 索引 |
+| `data/teller_kb_scale_embeddings.json` | 向量（json store） |
 
-| 阶段 | 数量 | 用途 |
-|------|------|------|
-| 先跑通 | 10～20 篇 | 验证 chunk / 索引管道 |
-| 规模实验 | 100～300 篇 | 索引耗时、检索 p95、Recall 对比 |
+## 启用 scale 索引
+
+复制 `backend/.env.scale.example` 中的变量到 `backend/.env`，重启后端。  
+`GET /api/health` 应看到 `corpus_ingest_ready=true`、`rag_chunk_count` 明显增大（约数百）。
+
+切回 demo：去掉 scale 路径配置或注释掉即可。
 
 ## Git 与体积
 
-`raw/` 下的 PDF 默认**不提交**到 Git（见仓库根 `.gitignore`）。本地保留即可；需要备份请自行网盘。
-
-## 下载完成后下一步（V5.0 开发中）
-
-1. 运行语料 ingest 脚本（待实现）：PDF/HTML → 纯文本 + `manifest.json`
-2. 合并/生成扩展版 `teller_kb.json` 或独立 scale chunks
-3. 重建 Chroma：`RAG_CHROMA_PATH=app/data/chroma_teller_scale`（建议与 demo 索引分开）
-
-当前 demo 仍使用：
-
-- `backend/app/data/teller_kb.json`（6 条）
-- `backend/app/data/teller_kb_chunks.json`
-- `backend/app/data/chroma_teller/`
-
-放满 `corpus/raw/` **不会**自动生效，需要等 V5.0 ingest + build 脚本跑一遍。
+`raw/` 下 PDF、`extracted/`、`manifest.json`、`chroma_teller_scale/` 默认不提交。  
+本地保留 PDF；需要备份请自行网盘。
 
 ## 合规说明
 

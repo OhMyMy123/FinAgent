@@ -29,11 +29,27 @@ def get_tool(name: str) -> ToolFn:
 
 
 def invoke_tool(name: str, args: Dict[str, Any], *, skip_hitl: bool = False) -> Dict[str, Any]:
-    if not skip_hitl:
-        from app.hitl.gate import intercept_tool_invoke
+    from app.observability import observe_span, update_span_output
 
-        blocked = intercept_tool_invoke(name, args)
-        if blocked:
-            return blocked
-    fn = get_tool(name)
-    return fn(**{k: v for k, v in args.items() if v is not None and v != ""})
+    with observe_span(
+        f"tool.{name}",
+        as_type="tool",
+        input={"name": name, "args": args},
+        metadata={"tool_name": name, "skip_hitl": skip_hitl},
+    ) as obs:
+        if not skip_hitl:
+            from app.hitl.gate import intercept_tool_invoke
+
+            blocked = intercept_tool_invoke(name, args)
+            if blocked:
+                update_span_output(obs, {"blocked": True, "result": blocked}, level="WARNING")
+                return blocked
+        fn = get_tool(name)
+        result = fn(**{k: v for k, v in args.items() if v is not None and v != ""})
+        # Avoid dumping huge payloads into traces
+        preview = result if not isinstance(result, dict) else {
+            k: result[k]
+            for k in list(result.keys())[:12]
+        }
+        update_span_output(obs, {"ok": True, "keys": list(result.keys()) if isinstance(result, dict) else type(result).__name__, "preview": preview})
+        return result

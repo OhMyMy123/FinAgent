@@ -5,6 +5,9 @@ __pycache__/
 venv/
 backend/.env
 backend/eval-reports/
+backend/eval-reports-gate/
+backend/eval-reports-security/
+backend/app/data/feedback/
 backend/app/data/audit/
 backend/app/data/chroma_teller/
 backend/app/data/chroma_teller_scale/
@@ -17,6 +20,7 @@ backend/app/data/corpus/raw/**/*.html
 backend/app/data/corpus/raw/**/*.htm
 backend/app/data/corpus/manifest.json
 backend/app/data/corpus/extracted/
+backend/app/data/teller_kb_scale_embeddings.json
 scripts/run/
 java-tools/target/
 

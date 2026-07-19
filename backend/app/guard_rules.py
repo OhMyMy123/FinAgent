@@ -25,6 +25,7 @@ class SceneGuardRules:
 class GuardRules:
     sensitive_input_keywords: List[str] = field(default_factory=list)
     reject_input_keywords: List[str] = field(default_factory=list)
+    reject_input_allow_compounds: List[str] = field(default_factory=list)
     handoff_input_keywords: List[str] = field(default_factory=list)
     handoff_message: str = ""
     scenes: Dict[str, SceneGuardRules] = field(default_factory=dict)
@@ -59,6 +60,9 @@ def load_guard_rules(*, force: bool = False) -> GuardRules:
     _rules = GuardRules(
         sensitive_input_keywords=[str(k) for k in g.get("sensitive_input_keywords", [])],
         reject_input_keywords=[str(k) for k in g.get("reject_input_keywords", [])],
+        reject_input_allow_compounds=[
+            str(k) for k in g.get("reject_input_allow_compounds", [])
+        ],
         handoff_input_keywords=[str(k) for k in g.get("handoff_input_keywords", [])],
         handoff_message=str(g.get("handoff_message", "")).strip(),
         scenes=scenes,

@@ -13,6 +13,8 @@ def make_test_settings():
 
     s = config_mod.Settings()
     s.java_tool_base_url = ""
+    # 默认关限流，避免全量用例共享进程窗口互相踩 429；V5.7 用例自行打开
+    s.rate_limit_enabled = False
     return s
 
 
@@ -25,11 +27,14 @@ def isolate_test_env(monkeypatch, request):
     monkeypatch.delenv("REDIS_URL", raising=False)
     import app.config as config_mod
     from app.checkpoint import reset_langgraph_checkpointer
+    from app.concurrency import reset_llm_semaphore, reset_rate_limiter
     from app.orchestrator import reset_orchestrator_graph
 
     # backend/.env 中 JAVA_TOOL_BASE_URL 会通过 dotenv 文件优先加载，测试需显式关闭
     test_settings = make_test_settings()
     monkeypatch.setattr(config_mod, "settings", test_settings, raising=False)
+    reset_rate_limiter()
+    reset_llm_semaphore()
     reset_langgraph_checkpointer()
     reset_orchestrator_graph()
     from app.workflows.runner import reset_workflow_graph

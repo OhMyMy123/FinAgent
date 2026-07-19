@@ -32,7 +32,7 @@ def test_health_v33(client):
     r = client.get("/api/health")
     assert r.status_code == 200
     data = r.json()
-    assert data["version"] == "4.5.0"
+    assert data["version"] == "5.7.0"
     assert "api_key_required" in data
     assert data["java_tool_backend"] == "local"
 

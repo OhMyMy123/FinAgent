@@ -59,8 +59,8 @@ def clear_rag_cache() -> None:
 
 
 def chunk_count() -> int:
-
-    return len(load_chunks())
+    paths = _rag_paths()
+    return len(load_chunks(paths["chunks_path"]))
 
 
 

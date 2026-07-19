@@ -117,5 +117,5 @@ def test_health_version_415(client, monkeypatch):
     resp = client.get("/api/health")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["version"] == "4.5.0"
+    assert data["version"] == "5.7.0"
     assert data.get("rag_rerank_enabled") is True

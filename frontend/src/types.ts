@@ -55,6 +55,8 @@ export interface ChatResponse {
   awaiting_confirmation?: boolean;
   pending_action?: PendingActionRecord | null;
   handoff_ticket_id?: string | null;
+  cache_hit?: boolean;
+  cache_score?: number | null;
 }
 
 export interface ChatMessage {
@@ -77,6 +79,10 @@ export interface ChatMessage {
   awaiting_confirmation?: boolean;
   pending_action?: PendingActionRecord | null;
   handoff_ticket_id?: string | null;
+  request_id?: string;
+  feedback?: "up" | "down" | null;
+  cache_hit?: boolean;
+  cache_score?: number | null;
 }
 
 export interface SceneSummary {
@@ -128,6 +134,12 @@ export interface HealthResponse {
   rag_vector_ready?: boolean;
   rag_vector_store?: string;
   rag_chroma_ready?: boolean;
+  prompt_catalog_count?: number;
+  model_gateway_enabled?: boolean;
+  model_roles?: Record<string, string>;
+  model_failover_count?: number;
+  mcp_server_ready?: boolean;
+  mcp_tool_count?: number;
 }
 
 export interface UserProfile {
@@ -174,6 +186,23 @@ export interface AuthToolsResponse {
   allowed_tools: string[];
 }
 
+export interface SettingsFieldItem {
+  key: string;
+  label: string;
+  group: string;
+  description: string;
+  kind: "text" | "secret" | "bool" | "choice" | "number" | string;
+  choices: string[];
+  default: string;
+  value: string;
+}
+
+export interface SettingsListResponse {
+  env_path: string;
+  note: string;
+  items: SettingsFieldItem[];
+}
+
 export type SceneMode = "auto" | string;
 
 export interface StreamEvent {
@@ -203,4 +232,8 @@ export interface StreamEvent {
   handoff_ticket_id?: string;
   agent?: string;
   agents?: string[];
+  request_id?: string;
+  reply?: string;
+  cache_hit?: boolean;
+  cache_score?: number | null;
 }

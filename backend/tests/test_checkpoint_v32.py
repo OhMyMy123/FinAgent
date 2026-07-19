@@ -35,7 +35,7 @@ def test_health_v33_checkpoint(client):
     r = client.get("/api/health")
     assert r.status_code == 200
     data = r.json()
-    assert data["version"] == "4.5.0"
+    assert data["version"] == "5.7.0"
     assert data["checkpoint_backend"] == "memory"
     assert data["message_store_backend"] == "memory"
 

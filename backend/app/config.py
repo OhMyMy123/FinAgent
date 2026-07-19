@@ -10,6 +10,8 @@ except ImportError:
 
 _ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 _FILE_VALUES: Dict[str, Optional[str]] = {}
+# Eval/CI 覆盖：优先于 .env 文件与进程环境变量（否则 MOCK_AGENT 等无法盖过 .env）
+_EVAL_OVERRIDES: Dict[str, str] = {}
 
 if dotenv_values is not None and _ENV_FILE.is_file():
     _FILE_VALUES = dotenv_values(_ENV_FILE) or {}
@@ -22,6 +24,27 @@ def env_file_path() -> Path:
     return _ENV_FILE
 
 
+def get_eval_overrides() -> Dict[str, str]:
+    return dict(_EVAL_OVERRIDES)
+
+
+def set_eval_overrides(overrides: Optional[Dict[str, str]] = None) -> None:
+    """设置 Eval 覆盖；传 None 或 {} 清空。"""
+    global _EVAL_OVERRIDES
+    _EVAL_OVERRIDES = {
+        str(k): "" if v is None else str(v) for k, v in (overrides or {}).items()
+    }
+
+
+def merge_eval_overrides(overrides: Dict[str, str]) -> Dict[str, str]:
+    """合并覆盖并返回合并前快照，便于用例结束后还原。"""
+    previous = dict(_EVAL_OVERRIDES)
+    _EVAL_OVERRIDES.update(
+        {str(k): "" if v is None else str(v) for k, v in overrides.items()}
+    )
+    return previous
+
+
 def _file_env(key: str) -> Optional[str]:
     val = _FILE_VALUES.get(key)
     if val is None:
@@ -31,6 +54,8 @@ def _file_env(key: str) -> Optional[str]:
 
 
 def _env_str(key: str, default: str = "") -> str:
+    if key in _EVAL_OVERRIDES:
+        return _EVAL_OVERRIDES[key]
     from_file = _file_env(key)
     if from_file is not None:
         return from_file
@@ -38,8 +63,11 @@ def _env_str(key: str, default: str = "") -> str:
 
 
 def _env_bool(key: str, default: bool = False) -> bool:
-    from_file = _file_env(key)
-    raw = from_file if from_file is not None else os.getenv(key, "")
+    if key in _EVAL_OVERRIDES:
+        raw = _EVAL_OVERRIDES[key]
+    else:
+        from_file = _file_env(key)
+        raw = from_file if from_file is not None else os.getenv(key, "")
     if raw == "" and default:
         return True
     return str(raw).strip().lower() in ("1", "true", "yes")
@@ -63,6 +91,8 @@ class Settings:
         self.langfuse_public_key: str = _env_str("LANGFUSE_PUBLIC_KEY")
         self.langfuse_secret_key: str = _env_str("LANGFUSE_SECRET_KEY")
         self.langfuse_host: str = _env_str("LANGFUSE_HOST", "https://cloud.langfuse.com")
+        self.langfuse_prompt_enabled: bool = _env_bool("LANGFUSE_PROMPT_ENABLED", default=False)
+        self.langfuse_score_on_eval: bool = _env_bool("LANGFUSE_SCORE_ON_EVAL", default=False)
 
         self.rag_backend: str = _env_str("RAG_BACKEND", "keyword").strip().lower() or "keyword"
         self.teller_kb_path: str = _env_str("TELLER_KB_PATH").strip()
@@ -92,6 +122,43 @@ class Settings:
         self.rag_grounding_min_overlap: float = float(
             _env_str("RAG_GROUNDING_MIN_OVERLAP", "0.08")
         )
+
+        # V5.6 — 语义缓存 / Context / Agentic RAG
+        self.semantic_cache_enabled: bool = _env_bool("SEMANTIC_CACHE_ENABLED", default=True)
+        self.semantic_cache_similarity: float = float(
+            _env_str("SEMANTIC_CACHE_SIMILARITY", "0.85")
+        )
+        self.semantic_cache_ttl_seconds: int = int(_env_str("SEMANTIC_CACHE_TTL_SECONDS", "600"))
+        self.semantic_cache_ttl_bill_seconds: int = int(
+            _env_str("SEMANTIC_CACHE_TTL_BILL_SECONDS", "600")
+        )
+        self.semantic_cache_ttl_teller_seconds: int = int(
+            _env_str("SEMANTIC_CACHE_TTL_TELLER_SECONDS", "3600")
+        )
+        self.semantic_cache_max_entries: int = int(
+            _env_str("SEMANTIC_CACHE_MAX_ENTRIES", "200")
+        )
+        self.context_engineering_enabled: bool = _env_bool(
+            "CONTEXT_ENGINEERING_ENABLED", default=True
+        )
+        self.context_max_turns: int = int(_env_str("CONTEXT_MAX_TURNS", "6"))
+        self.context_max_tool_chars: int = int(_env_str("CONTEXT_MAX_TOOL_CHARS", "1200"))
+        self.agentic_rag_enabled: bool = _env_bool("AGENTIC_RAG_ENABLED", default=True)
+        self.agentic_rag_min_score: float = float(_env_str("AGENTIC_RAG_MIN_SCORE", "1.5"))
+        self.agentic_rag_max_rewrites: int = int(_env_str("AGENTIC_RAG_MAX_REWRITES", "1"))
+
+        # V5.7 — 高并发基线（LLM Semaphore + API 限流）
+        self.llm_semaphore_enabled: bool = _env_bool("LLM_SEMAPHORE_ENABLED", default=True)
+        self.llm_semaphore_limit: int = int(_env_str("LLM_SEMAPHORE_LIMIT", "8"))
+        self.llm_semaphore_timeout_seconds: float = float(
+            _env_str("LLM_SEMAPHORE_TIMEOUT_SECONDS", "30")
+        )
+        self.rate_limit_enabled: bool = _env_bool("RATE_LIMIT_ENABLED", default=True)
+        self.rate_limit_max_requests: int = int(_env_str("RATE_LIMIT_MAX_REQUESTS", "60"))
+        self.rate_limit_window_seconds: int = int(
+            _env_str("RATE_LIMIT_WINDOW_SECONDS", "60")
+        )
+
         self.jwt_secret: str = _env_str("JWT_SECRET").strip()
         self.jwt_expire_minutes: int = int(_env_str("JWT_EXPIRE_MINUTES", "480"))
         self.auth_mode: str = _env_str("AUTH_MODE", "auto").strip().lower() or "auto"

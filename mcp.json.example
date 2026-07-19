@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "finagent": {
+      "command": "D:\\Programwork\\anaconda\\python.exe",
+      "args": [
+        "-m",
+        "app.mcp"
+      ],
+      "cwd": "D:\\AI_project\\test2\\backend",
+      "env": {
+        "PYTHONPATH": "D:\\AI_project\\test2\\backend"
+      }
+    }
+  }
+}

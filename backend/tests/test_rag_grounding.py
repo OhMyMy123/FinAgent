@@ -131,6 +131,6 @@ def test_health_exposes_grounding():
 
     client = TestClient(app)
     data = client.get("/api/health").json()
-    assert data["version"] == "4.5.0"
+    assert data["version"] == "5.7.0"
     assert data["rag_grounding_enabled"] is True
     assert data["rag_grounding_min_overlap"] == pytest.approx(0.08)

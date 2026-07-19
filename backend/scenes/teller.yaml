@@ -1,9 +1,10 @@
 id: teller
 name: 网点柜员助手
-description: B 端业务手册 RAG，开户、挂失、购汇、双录等流程
+description: B 端业务手册与监管/指南/理财说明书 RAG
 handler: builtin:teller
 route_priority: 20
 route_keywords:
+  # 柜面业务
   - 柜员
   - 网点
   - 柜台
@@ -22,3 +23,22 @@ route_keywords:
   - 双录
   - 理财销售
   - 密码重置
+  # V5.0 真实语料 / 监管制度（须高于 wealth 的「理财」关键词优先级）
+  - 反洗钱
+  - 身份识别
+  - 客户身份
+  - 监管
+  - 监督管理办法
+  - 管理办法
+  - 实施办法
+  - 金融机构
+  - 银行业
+  - 结算账户
+  - 金融消费者
+  - 从业人员
+  - 行为管理
+  - 产品说明书
+  - 说明书
+  - 合规
+  - 规定里
+  - 对销售

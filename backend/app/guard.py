@@ -117,6 +117,28 @@ def _wants_top_tx(user_message: str) -> bool:
     return any(k in user_message for k in ["最大", "大额", "top", "前几", "哪些消费", "消费是什么"])
 
 
+def _mask_allow_compounds(message: str, compounds: List[str]) -> str:
+    """将白名单合规词替换为占位符，避免子串误伤（如「反洗钱」含「洗钱」）。"""
+    masked = message
+    for compound in sorted((c for c in compounds if c), key=len, reverse=True):
+        if compound in masked:
+            masked = masked.replace(compound, "\u0000" * len(compound))
+    return masked
+
+
+def _reject_keyword_hit(
+    message: str, keyword: str, allow_compounds: List[str]
+) -> bool:
+    if not keyword:
+        return False
+    # 先匹配更长的意图短语；短词再对白名单遮罩后匹配
+    if keyword in allow_compounds:
+        return False
+    relevant = [c for c in allow_compounds if keyword in c]
+    haystack = _mask_allow_compounds(message, relevant) if relevant else message
+    return keyword in haystack
+
+
 def check_user_input(message: str, scene_id: str = "") -> InputGuardResult:
     """输入层：敏感词拒答、违规拒答、转人工。"""
     rules = load_guard_rules()
@@ -135,8 +157,11 @@ def check_user_input(message: str, scene_id: str = "") -> InputGuardResult:
                 ),
             )
 
-    for kw in rules.reject_input_keywords:
-        if kw in message:
+    # 长词优先，避免短词先命中导致 notes 不直观
+    reject_kws = sorted(rules.reject_input_keywords, key=len, reverse=True)
+    allow = rules.reject_input_allow_compounds
+    for kw in reject_kws:
+        if _reject_keyword_hit(message, kw, allow):
             return InputGuardResult(
                 intercept=True,
                 passed=False,
@@ -236,6 +261,43 @@ def format_safe_reply(facts: List[ToolFact], user_message: str = "", scene_id: s
 
 
 def validate_scene_reply(
+    reply: str,
+    scene_id: str,
+    user_message: str = "",
+    tool_calls: Optional[List[ToolCallRecord]] = None,
+    citations: Optional[List[dict]] = None,
+    facts: Optional[List[ToolFact]] = None,
+) -> ValidationResult:
+    """V2.3 统一输出 Guard：免责声明、禁语、Tool/RAG 溯源、数值校验。"""
+    from app.observability import observe_span, update_span_output
+
+    with observe_span(
+        f"guard.validate.{scene_id}",
+        as_type="guardrail",
+        input={"scene_id": scene_id, "reply_len": len(reply or "")},
+        metadata={"scene_id": scene_id},
+    ) as obs:
+        result = _validate_scene_reply_impl(
+            reply,
+            scene_id,
+            user_message=user_message,
+            tool_calls=tool_calls,
+            citations=citations,
+            facts=facts,
+        )
+        update_span_output(
+            obs,
+            {
+                "passed": result.passed,
+                "notes": result.notes,
+                "handoff": result.handoff,
+            },
+            level=None if result.passed else "WARNING",
+        )
+        return result
+
+
+def _validate_scene_reply_impl(
     reply: str,
     scene_id: str,
     user_message: str = "",

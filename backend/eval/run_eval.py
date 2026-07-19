@@ -1,4 +1,4 @@
-"""CLI: python -m eval.run_eval [--output eval-reports] [--suite golden|rag|full|baseline]"""
+"""CLI: python -m eval.run_eval [--suite golden|rag|full|baseline|security|llm|gate]"""
 
 from __future__ import annotations
 
@@ -6,39 +6,45 @@ import argparse
 import sys
 from pathlib import Path
 
-from eval.runner import run_eval_suite, run_full_eval_suite, summarize_results, write_reports
+from eval.runner import (
+    run_eval_gate,
+    run_eval_suite,
+    run_full_eval_suite,
+    run_llm_eval_suite,
+    summarize_results,
+    write_reports,
+)
 from eval.rag_eval import run_rag_eval_suite
 from eval.rag_baseline import run_rag_baseline_suite, summarize_baseline, write_baseline_reports
+from eval.security_eval import run_security_eval_suite
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="FinAgent V4.1.7 Eval 2.0 + Rerank + Grounding + Baseline 报告")
+    parser = argparse.ArgumentParser(
+        description="FinAgent Eval（V5.5：golden/rag/security/llm/gate）"
+    )
     parser.add_argument(
         "--output",
         "-o",
         default="eval-reports",
         help="报告输出目录（默认 eval-reports）",
     )
-    parser.add_argument(
-        "--cases",
-        default=None,
-        help="自定义 golden_cases.yaml 路径",
-    )
-    parser.add_argument(
-        "--rag-cases",
-        default=None,
-        help="自定义 rag_paraphrase_cases.yaml 路径",
-    )
+    parser.add_argument("--cases", default=None, help="自定义 golden_cases.yaml")
+    parser.add_argument("--rag-cases", default=None, help="自定义 rag paraphrase yaml")
+    parser.add_argument("--security-cases", default=None, help="自定义 security_redteam.yaml")
+    parser.add_argument("--llm-cases", default=None, help="自定义 llm_cases.yaml")
     parser.add_argument(
         "--suite",
-        choices=("golden", "rag", "full", "baseline"),
+        choices=("golden", "rag", "full", "baseline", "security", "llm", "gate"),
         default="full",
-        help="评估范围：golden / rag / full / baseline（Recall 基线对比，默认 full）",
+        help="评估范围（默认 full）；gate=golden+security 门禁",
     )
     args = parser.parse_args()
 
     golden_path = Path(args.cases) if args.cases else None
     rag_path = Path(args.rag_cases) if args.rag_cases else None
+    security_path = Path(args.security_cases) if args.security_cases else None
+    llm_path = Path(args.llm_cases) if args.llm_cases else None
 
     if args.suite == "baseline":
         profiles = run_rag_baseline_suite(rag_path)
@@ -59,6 +65,15 @@ def main() -> int:
         results = run_eval_suite(golden_path)
     elif args.suite == "rag":
         results = run_rag_eval_suite(rag_path)
+    elif args.suite == "security":
+        results = run_security_eval_suite(security_path)
+    elif args.suite == "llm":
+        results = run_llm_eval_suite(llm_path)
+        if not results:
+            print("LLM suite skipped: 未配置 OPENAI_API_KEY 或仍处于 Mock 模式")
+            return 0
+    elif args.suite == "gate":
+        results = run_eval_gate(golden_path=golden_path, security_path=security_path)
     else:
         results = run_full_eval_suite(golden_path=golden_path, rag_path=rag_path)
 

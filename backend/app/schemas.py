@@ -81,6 +81,8 @@ class ChatResponse(BaseModel):
     awaiting_confirmation: bool = Field(default=False, description="V4.5 是否等待用户确认高风险操作")
     pending_action: Optional[PendingActionRecord] = Field(default=None, description="V4.5 待确认操作")
     handoff_ticket_id: Optional[str] = Field(default=None, description="V4.5 转人工自动工单号")
+    cache_hit: bool = Field(default=False, description="V5.6 语义缓存是否命中")
+    cache_score: Optional[float] = Field(default=None, description="V5.6 缓存相似度分数")
 
 
 class ChatConfirmRequest(BaseModel):
@@ -153,7 +155,7 @@ class WorkflowSummary(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     agent_mode: str
-    version: str = "4.5.0"
+    version: str = "5.7.0"
     mock_agent: bool = Field(default=False, description="MOCK_AGENT 是否强制 Mock")
     openai_configured: bool = Field(default=False, description="是否已从 .env 配置 OPENAI_API_KEY")
     checkpoint_backend: str = Field(
@@ -165,6 +167,15 @@ class HealthResponse(BaseModel):
         description="Agent 多轮消息存储: memory | redis",
     )
     langfuse_enabled: bool = False
+    langfuse_prompt_enabled: bool = Field(
+        default=False, description="V5.4 是否启用 Langfuse Prompt（失败回退 YAML）"
+    )
+    langfuse_score_on_eval: bool = Field(
+        default=False, description="V5.4 Eval 是否自动写 Langfuse Score"
+    )
+    langfuse_tracing_ready: bool = Field(
+        default=False, description="V5.4 Langfuse client 是否可创建"
+    )
     scene_count: int = 0
     api_key_required: bool = False
     java_tool_backend: str = Field(default="local", description="local | http")
@@ -184,6 +195,77 @@ class HealthResponse(BaseModel):
     tool_acl_enabled: bool = Field(default=False, description="V4.3 JWT 模式下是否启用 Tool ACL")
     audit_enabled: bool = Field(default=True, description="V4.4 是否启用审计日志")
     hitl_enabled: bool = Field(default=True, description="V4.5 是否启用 Human-in-the-loop")
+    corpus_ingest_ready: bool = Field(
+        default=False, description="V5.0 是否已生成 corpus/manifest.json"
+    )
+    corpus_documents_ok: int = Field(default=0, description="V5.0 manifest 中成功入库文档数")
+    corpus_documents_failed: int = Field(default=0, description="V5.0 manifest 中失败文档数")
+    prompt_catalog_count: int = Field(default=0, description="V5.1 已加载 Prompt 条目数")
+    model_gateway_enabled: bool = Field(default=True, description="V5.2 Model Gateway 是否启用")
+    model_gateway_version: str = Field(default="", description="V5.2 models.yaml version")
+    model_roles: Dict[str, str] = Field(
+        default_factory=dict, description="V5.2 role -> resolved model id"
+    )
+    model_max_retries: int = Field(default=3, description="V5.2 单角色最大重试次数")
+    model_retry_count: int = Field(default=0, description="V5.2 进程内累计重试次数")
+    model_failover_count: int = Field(default=0, description="V5.2 进程内累计 failover 次数")
+    model_last_role: str = Field(default="", description="V5.2 最近一次成功调用的 role")
+    model_last_model: str = Field(default="", description="V5.2 最近一次成功调用的 model id")
+    mcp_server_ready: bool = Field(default=True, description="V5.3 MCP Server catalog ready")
+    mcp_tool_count: int = Field(default=0, description="V5.3 MCP whitelist tool count")
+    feedback_enabled: bool = Field(default=True, description="V5.5 用户反馈入口是否启用")
+    eval_gate_suites: str = Field(
+        default="golden,security",
+        description="V5.5 变更门禁默认套件",
+    )
+    semantic_cache_enabled: bool = Field(default=True, description="V5.6 语义缓存开关")
+    context_engineering_enabled: bool = Field(default=True, description="V5.6 上下文工程开关")
+    agentic_rag_enabled: bool = Field(default=True, description="V5.6 轻量 Agentic RAG 开关")
+    semantic_cache_hits: int = Field(default=0, description="V5.6 进程内缓存命中次数")
+    semantic_cache_misses: int = Field(default=0, description="V5.6 进程内缓存未命中次数")
+    llm_semaphore_enabled: bool = Field(default=True, description="V5.7 LLM 并发槽位开关")
+    llm_semaphore_limit: int = Field(default=8, description="V5.7 同时占用 LLM 的最大数")
+    llm_semaphore_in_flight: int = Field(default=0, description="V5.7 当前占用槽位数")
+    llm_semaphore_acquire_count: int = Field(default=0, description="V5.7 累计获取槽位次数")
+    llm_semaphore_wait_count: int = Field(default=0, description="V5.7 累计等待槽位次数")
+    llm_semaphore_reject_count: int = Field(default=0, description="V5.7 槽位超时拒绝次数")
+    rate_limit_enabled: bool = Field(default=True, description="V5.7 API 限流开关")
+    rate_limit_max_requests: int = Field(default=60, description="V5.7 窗口内最大请求数")
+    rate_limit_window_seconds: int = Field(default=60, description="V5.7 限流窗口秒数")
+    rate_limit_allow_count: int = Field(default=0, description="V5.7 进程内放行次数")
+    rate_limit_reject_count: int = Field(default=0, description="V5.7 进程内拒绝次数")
+
+
+class FeedbackRequest(BaseModel):
+    rating: str = Field(..., description="up | down")
+    session_id: Optional[str] = None
+    request_id: Optional[str] = None
+    scene: Optional[str] = None
+    comment: Optional[str] = None
+    message_preview: Optional[str] = None
+
+
+class FeedbackItem(BaseModel):
+    feedback_id: str
+    timestamp: str
+    session_id: Optional[str] = None
+    request_id: Optional[str] = None
+    user_id: Optional[str] = None
+    username: Optional[str] = None
+    scene: Optional[str] = None
+    rating: str
+    comment: Optional[str] = None
+    message_preview: Optional[str] = None
+
+
+class FeedbackResponse(BaseModel):
+    ok: bool = True
+    feedback: FeedbackItem
+
+
+class FeedbackListResponse(BaseModel):
+    count: int = 0
+    items: List[FeedbackItem] = Field(default_factory=list)
 
 
 class AuditEventItem(BaseModel):
@@ -232,3 +314,68 @@ class UserProfile(BaseModel):
 class ErrorResponse(BaseModel):
     code: str
     message: str
+
+
+class SettingsFieldItem(BaseModel):
+    key: str
+    label: str
+    group: str
+    description: str
+    kind: str
+    choices: List[str] = Field(default_factory=list)
+    default: str = ""
+    value: str = ""
+
+
+class SettingsListResponse(BaseModel):
+    env_path: str
+    note: str = ""
+    items: List[SettingsFieldItem] = Field(default_factory=list)
+
+
+class SettingsUpdateRequest(BaseModel):
+    updates: Dict[str, str] = Field(default_factory=dict, description="要更新的 key→value")
+
+
+class PromptCatalogItem(BaseModel):
+    id: str
+    version: str
+    kind: str = "system"
+    description: str = ""
+    source_path: str = ""
+
+
+class PromptCatalogResponse(BaseModel):
+    count: int
+    items: List[PromptCatalogItem] = Field(default_factory=list)
+
+
+class ModelRoleItem(BaseModel):
+    role: str
+    model: str
+    configured_model: str = ""
+    temperature: float = 0.2
+    description: str = ""
+
+
+class ModelCatalogResponse(BaseModel):
+    version: str = ""
+    max_retries: int = 3
+    backoff_seconds: float = 0.4
+    count: int = 0
+    items: List[ModelRoleItem] = Field(default_factory=list)
+    stats: Dict[str, Any] = Field(default_factory=dict)
+
+
+class McpToolItem(BaseModel):
+    name: str
+    description: str = ""
+    inputSchema: Dict[str, Any] = Field(default_factory=dict)
+    via: str = "invoke_tool"
+
+
+class McpToolsResponse(BaseModel):
+    count: int = 0
+    transport: str = "stdio"
+    entrypoint: str = "python -m app.mcp"
+    items: List[McpToolItem] = Field(default_factory=list)

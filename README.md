@@ -1,45 +1,65 @@
-# FinAgent — 金融智能客服全栈 Demo (V4.5.0)
+# FinAgent — 金融智能客服全栈 Demo (V5.7.0)
 
-Monorepo 全栈项目：**Python AI 后端 + React 前端 + Java Tool 服务**。
+面向求职演示的金融 Agent 工程样板：**Python（FastAPI + LangGraph）AI 后端 + React 前端 + 可选 Java Tool 服务**。覆盖信用卡客服、柜员知识问答、理财插件等场景，并带齐鉴权、审计、HITL、评测门禁与压测基线。
 
-**环境要求**：Python **3.10+**（后端依赖 `typing.TypedDict`、Pydantic v2、LangGraph 等；3.7 无法运行测试）。
+**环境要求**：Python **3.10+**（推荐 Anaconda / conda **3.11–3.13**；当前已在 **3.13.9** 验证）。依赖 `typing` 新语法、Pydantic v2、LangGraph 等；**不要用 3.7/3.8**。
 
-- **C 端**：信用卡账单 / 交易查询 + 多 Agent 工作流
-- **B 端**：网点柜员知识助手（RAG）
-- **V2.2**：**YAML 场景插件** — 新增场景只需加 `backend/scenes/*.yaml`
-- **V2.4**：**Golden Eval + CI** — YAML 数据集、Eval 报告、GitHub Actions
-- **V2.5**：**平台化 API** — 会话管理、批量对话、结构化响应、可选 API Key 鉴权
-- **V3.1**：**Java Tool HTTP** — 账单 / 分期 / 规则 / 工单 Tool 可切换 Java 服务
-- **V3.2**：**LangGraph Checkpoint** — 编排图状态按 `session_id` 持久化
-- **V3.3–V3.5**：**多 Agent 工作流** — 3 条信用卡链路，YAML 插件化，每 Agent 一个 node
-- **V3.6**：**LLM 工作流路由** — LLM 模式语义选路，失败回退关键词
-- **V4.0**：**路由可观测** — `routing_method`、`routing_reason`
-- **V4.1.0**：**柜员 RAG Chunk 化** — chunk 索引 + 模块化 RAG + keyword 检索
-- **V4.1.2**：**Hybrid RAG + Chroma 持久化** — keyword+vector RRF 融合、增强 fallback
-- **V4.1.3**：**Chunk 级引用** — API/前端展示 `chunk_id`、`retrieval_method`、`score`、`snippet`
-- **V4.1.4**：**Eval 2.0（paraphrase）** — RAG 换说法回归 + Recall@K + Agent E2E
-- **V4.1.5**：**Rerank 精排** — heuristic rerank + Precision@1 / MRR@K
-- **V4.1.6**：**Grounding Guard** — 回复锚定检索 chunk、硬性表述校验、安全回退
-- **V4.1.7**：**Recall 基线** — keyword / hybrid / rerank 对比报告 + V4.1.x 文档收口
-- **V4.2.0**：**用户级 JWT 鉴权** — 登录、角色、会话隔离、场景粗粒度门禁
-- **V4.3.0**：**Tool 权限隔离** — 角色 → Tool 白名单、统一入口校验、前端展示可用 Tool
-- **V4.4.0**：**审计日志** — 登录/对话/ACL/Tool 调用写入 SQLite，admin 查询 API + 前端面板
-- **V4.5.0**：**Guard HITL** — 高风险 Tool 二次确认、转人工自动工单、前端确认卡片
+---
 
-> 未来规划见 [ROADMAP.md](ROADMAP.md)
+## 整体架构
 
-## 当前版本速览（V4.5）
+```
+浏览器 (React :8888)
+        │  JWT / 会话
+        ▼
+FastAPI 平台层 (:8000)
+  · 鉴权 ACL · 限流 · 审计 · HITL · 反馈
+        │
+        ▼
+Orchestrator（LangGraph）
+  · 场景路由（关键词 / LLM）
+  · 多 Agent 工作流 / 语义缓存 / Context 裁剪
+        │
+   ┌────┼────────────────┐
+   ▼    ▼                ▼
+信用卡  柜员 RAG        插件场景
+Agent   Hybrid+Chroma   (YAML)
+   │      │
+   ▼      ▼
+Tools ←─ Model Gateway（重试/降级/Semaphore）
+   │         │
+   ▼         ▼
+Java/本地   OpenAI 兼容 LLM
+JSON Tool   (+ Langfuse Trace)
+```
 
-| 能力 | 说明 |
+| 层级 | 技术 | 职责 |
+|------|------|------|
+| 前端 | React + Vite | 对话、HITL 确认卡、审计/反馈面板、语义缓存角标 |
+| API | FastAPI | 同步/SSE 对话、会话、登录、平台化响应 |
+| 编排 | LangGraph | 场景路由、信用卡多 Agent 工作流、Checkpoint |
+| RAG | keyword / vector / hybrid RRF + Chroma | 柜员知识检索、rerank、Grounding、Agentic rewrite |
+| 模型 | Model Gateway + `models.yaml` | 角色钉模型、重试、failover、并发槽位 |
+| 工具 | 本地 JSON / Java HTTP / MCP | 账单、分期、工单、知识库等 |
+| 治理 | JWT · Tool ACL · 审计 SQLite · HITL | 角色隔离与高风险确认 |
+| 质量 | Golden / Security Eval · Gate CI | 变更可回归；压测 Locust 基线 |
+
+目录速览：`backend/app/` 业务与编排 · `backend/scenes/*.yaml` 场景插件 · `backend/prompts/` Prompt · `frontend/` UI · `java-tools/` Tool 服务 · `docs/specs/` 版本 Spec。
+
+---
+
+## 主要功能
+
+| 面向 | 能力 |
 |------|------|
-| 场景 | 信用卡 / 柜员 RAG / 理财插件（YAML 注册） |
-| 编排 | LangGraph + 3 条多 Agent 工作流 + LLM/关键词路由 |
-| RAG | keyword / vector / **hybrid RRF** + Chroma + rerank + **Grounding Guard** + chunk 引用 |
-| 安全 | JWT 用户鉴权、场景 ACL、Tool ACL、SQLite 审计 |
-| HITL | 高风险 Tool 二次确认、`POST /api/chat/confirm`、转人工自动工单 |
-| Eval | Golden + RAG paraphrase + Recall 基线（CI 产出报告） |
+| **C 端客户** | 账单/交易查询、异常分析工作流、分期与还款日调整（HITL 二次确认）、转人工工单 |
+| **B 端柜员** | 监管/产品 PDF 语料 RAG、chunk 引用、Grounding 防胡编 |
+| **理财（admin）** | YAML 插件场景 + Tool 注册，演示可扩展业务线 |
+| **平台** | 多会话、批量对话、SSE 流式、Admin 配置页热加载 Settings |
+| **安全与合规** | JWT 登录、场景/Tool 白名单、审计日志、限流 429 |
+| **工程化** | Prompt 外置、MCP Server、Langfuse 可观测、Eval 门禁、Locust 压测 |
 
-### Demo 账号（`AUTH_MODE=jwt` 时）
+### Demo 账号（`AUTH_MODE=jwt`）
 
 | 用户名 | 密码 | 角色 | 典型场景 |
 |--------|------|------|----------|
@@ -59,9 +79,54 @@ Monorepo 全栈项目：**Python AI 后端 + React 前端 + Java Tool 服务**�
 | 转人工 | 我要转人工投诉 |
 | 理财（admin） | 我有 10 万闲钱怎么稳健理财？ |
 
-### V5.0 语料准备（进行中）
+---
 
-公开 PDF/HTML 放入 `backend/app/data/corpus/raw/`（见该目录 README）。**尚未实现 ingest 脚本**，放文件后不会自动进 RAG；当前柜员 KB 仍为 demo 6 条（`teller_kb.json`）。
+## 实现亮点（面试可讲）
+
+1. **编排可扩展**：场景 YAML 插件化；信用卡 3 条多 Agent 工作流，LLM 语义路由失败可回退关键词。
+2. **RAG 全链路**：真实 PDF Ingest → Hybrid RRF + Chroma → rerank → Grounding Guard → 轻量 Agentic rewrite；回复带 chunk 引用。
+3. **模型可控**：Model Gateway 钉版本、重试与 failover；LLM Semaphore 限制并发，保护下游配额。
+4. **治理完整**：JWT + 场景/Tool ACL + SQLite 审计 + 高风险 HITL，不是「裸聊 Demo」。
+5. **质量闭环**：Golden / 安全红队 Eval + CI Gate；用户 👍👎 反馈入库。
+6. **性能与保护**：语义缓存（user+scene 隔离）、Context 裁剪；API 滑动窗口限流；Locust Mock 基线约 **37 QPS / chat p95 ~83ms**（20 并发），详见 [docs/loadtest/V5.7-baseline.md](docs/loadtest/V5.7-baseline.md)。
+7. **可观测与协议**：Langfuse Trace/Prompt/Score；MCP Server（stdio + invoke_tool）便于工具对外暴露。
+
+开关见 `backend/.env.example`：`SEMANTIC_CACHE_*` / `CONTEXT_*` / `AGENTIC_RAG_*` / `LLM_SEMAPHORE_*` / `RATE_LIMIT_*`。语料说明见 `backend/app/data/corpus/`。路线图：[ROADMAP.md](ROADMAP.md)。
+
+---
+
+## 版本更迭
+
+| 阶段 | 内容 |
+|------|------|
+| **V2.x** | YAML 场景插件、Golden Eval + CI、平台化 API |
+| **V3.x** | Java Tool HTTP、LangGraph Checkpoint、多 Agent 工作流、LLM 路由 |
+| **V4.0** | 路由可观测（`routing_method` / `routing_reason`） |
+| **V4.1.x** | 柜员 RAG：chunk / hybrid+Chroma / 引用 / paraphrase Eval / rerank / Grounding / Recall 基线 |
+| **V4.2–V4.5** | JWT、Tool ACL、审计日志、Guard HITL |
+| **V5.0** | 真实金融 PDF 语料 Ingest → scale KB / chunks / 向量 |
+| **V5.1** | Prompt YAML 外置 + Spec/验收闭环 |
+| **V5.2** | Model Gateway（钉版本 / 重试 / 降级 / 多角色） |
+| **V5.3** | MCP Server MVP |
+| **V5.4** | Langfuse Trace + Prompt + Score |
+| **V5.5** | Agent Eval 2.0 + 安全红队 + 反馈门禁 |
+| **V5.6** | 语义缓存 + Context Engineering + 轻量 Agentic RAG |
+| **V5.7** | 高并发基线：Locust 压测 + LLM Semaphore + `/api/chat*` 限流（429） |
+
+### 当前版本速览（V5.7）
+
+| 能力 | 说明 |
+|------|------|
+| 场景 | 信用卡 / 柜员 RAG / 理财插件（YAML 注册） |
+| 编排 | LangGraph + 3 条多 Agent 工作流 + LLM/关键词路由 |
+| RAG | keyword / vector / **hybrid RRF** + Chroma + rerank + **Grounding** + **Agentic rewrite** |
+| 性能 | **语义缓存** + **Context 裁剪** + **LLM Semaphore** + **API 限流** |
+| 压测 | Locust Mock 基线（见 [docs/loadtest/V5.7-baseline.md](docs/loadtest/V5.7-baseline.md)） |
+| 安全 | JWT、场景 ACL、Tool ACL、SQLite 审计 |
+| HITL | 高风险 Tool 二次确认、转人工自动工单 |
+| Eval | Golden + Security + Gate（CI）；Eval 默认关缓存/限流保证确定性 |
+
+> 选修规划（Harness / Embedding 微调等）见 [ROADMAP.md](ROADMAP.md)。
 
 ## V2.2 场景插件架构
 

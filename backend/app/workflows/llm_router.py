@@ -10,10 +10,11 @@ from functools import lru_cache
 from typing import List, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
 
 import app.config as config_mod
-from app.tracing import get_langchain_callbacks
+from app.model_gateway import get_chat_model, invoke_with_failover
+from app.prompts import render_prompt
+from app.tracing import build_run_config
 from app.workflows.registry import (
     WorkflowDefinition,
     get_workflow,
@@ -23,16 +24,9 @@ from app.workflows.registry import (
 
 logger = logging.getLogger(__name__)
 
-ROUTER_SYSTEM = """你是 FinAgent 工作流路由分类器。
-根据用户消息，从候选工作流中选择最合适的一条；若无匹配则返回 null。
 
-规则：
-1. 只输出一行 JSON，不要 markdown 或其它文字。
-2. 格式：{"workflow_id": "<候选 id 或 null>", "reason": "<简短中文理由>"}
-3. workflow_id 必须是候选列表中的 id，或 null。
-4. 简单查账、余额、问候、与候选无关的问题 → null。
-5. 语义接近某条工作流描述时，即使未出现固定关键词也应选中该工作流。
-"""
+def _router_system() -> str:
+    return render_prompt("workflow_router")
 
 
 @dataclass(frozen=True)
@@ -50,16 +44,14 @@ class WorkflowRouteResult:
 
 @lru_cache(maxsize=1)
 def _get_router_llm():
-    return ChatOpenAI(
-        model=config_mod.settings.openai_model,
-        api_key=config_mod.settings.openai_api_key,
-        base_url=config_mod.settings.openai_base_url,
-        temperature=0.0,
-    )
+    return get_chat_model("router")
 
 
 def clear_workflow_router_llm_cache() -> None:
     _get_router_llm.cache_clear()
+    from app.model_gateway import clear_gateway_cache
+
+    clear_gateway_cache()
 
 
 def _workflows_for_scene(scene_id: str) -> List[WorkflowDefinition]:
@@ -154,10 +146,10 @@ def classify_workflow_llm(
 
     valid_ids = {wf.id for wf in workflows}
     catalog = _build_catalog(workflows)
-    llm = _get_router_llm()
-    callbacks = get_langchain_callbacks(
+    config = build_run_config(
         session_id or "workflow-router",
         scene=f"workflow_router:{scene_id}",
+        thread_id=f"workflow-router-{session_id or 'anon'}",
     )
     human = (
         f"场景: {scene_id}\n\n"
@@ -165,11 +157,12 @@ def classify_workflow_llm(
         f"用户消息：{message.strip()}\n\n"
         "请输出 JSON。"
     )
-    response = llm.invoke(
-        [SystemMessage(content=ROUTER_SYSTEM), HumanMessage(content=human)],
-        config={"callbacks": callbacks},
+    result = invoke_with_failover(
+        [SystemMessage(content=_router_system()), HumanMessage(content=human)],
+        role="router",
+        config=config,
     )
-    content = response.content if isinstance(response.content, str) else str(response.content)
+    content = result.content
     data = _extract_json_object(content)
     if data is None:
         raise ValueError(f"无法解析路由 JSON: {content[:200]}")
@@ -200,25 +193,43 @@ def resolve_workflow(
     session_id: Optional[str] = None,
 ) -> WorkflowRouteResult:
     """Mock 模式：关键词；LLM 模式：模型分类，失败时回退关键词。"""
-    if config_mod.settings.use_mock_agent:
-        return _keyword_route(message, scene_id)
+    from app.observability import observe_span, update_span_output
 
-    try:
-        return classify_workflow_llm(message, scene_id, session_id)
-    except Exception as exc:
-        logger.warning("LLM 工作流路由失败，回退关键词: %s", exc)
-        fallback = _keyword_route(message, scene_id)
-        if fallback.workflow_id:
-            return WorkflowRouteResult(
-                workflow_id=fallback.workflow_id,
-                routing_method="keyword_fallback",
-                routing_reason=f"LLM 路由失败，回退关键词：{fallback.routing_reason}",
-            )
-        return WorkflowRouteResult(
-            workflow_id=None,
-            routing_method="keyword_fallback",
-            routing_reason=f"LLM 路由失败（{exc}），未匹配工作流，走单 Agent",
+    with observe_span(
+        "route.resolve_workflow",
+        as_type="chain",
+        input={"scene_id": scene_id, "message": (message or "")[:200]},
+        metadata={"scene_id": scene_id},
+    ) as obs:
+        if config_mod.settings.use_mock_agent:
+            result = _keyword_route(message, scene_id)
+        else:
+            try:
+                result = classify_workflow_llm(message, scene_id, session_id)
+            except Exception as exc:
+                logger.warning("LLM 工作流路由失败，回退关键词: %s", exc)
+                fallback = _keyword_route(message, scene_id)
+                if fallback.workflow_id:
+                    result = WorkflowRouteResult(
+                        workflow_id=fallback.workflow_id,
+                        routing_method="keyword_fallback",
+                        routing_reason=f"LLM 路由失败，回退关键词：{fallback.routing_reason}",
+                    )
+                else:
+                    result = WorkflowRouteResult(
+                        workflow_id=None,
+                        routing_method="keyword_fallback",
+                        routing_reason=f"LLM 路由失败（{exc}），未匹配工作流，走单 Agent",
+                    )
+        update_span_output(
+            obs,
+            {
+                "workflow_id": result.workflow_id,
+                "routing_method": result.routing_method,
+                "routing_reason": result.routing_reason,
+            },
         )
+        return result
 
 
 def apply_route_to_result(result: dict, route: WorkflowRouteResult) -> dict:

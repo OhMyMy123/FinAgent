@@ -39,14 +39,24 @@ jobs:
         env:
           MOCK_AGENT: "true"
           OPENAI_API_KEY: ""
+          HITL_ENABLED: "false"
         run: python -m eval.run_eval --suite full --output eval-reports
+
+      - name: Security redteam + gate (V5.5)
+        env:
+          MOCK_AGENT: "true"
+          OPENAI_API_KEY: ""
+          HITL_ENABLED: "false"
+        run: python -m eval.run_eval --suite security --output eval-reports-security
 
       - name: Upload eval report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: eval-report
-          path: backend/eval-reports/
+          path: |
+            backend/eval-reports/
+            backend/eval-reports-security/
 
   frontend:
     runs-on: ubuntu-latest

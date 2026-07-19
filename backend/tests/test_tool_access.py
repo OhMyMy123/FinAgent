@@ -113,5 +113,5 @@ def test_auth_tools_api(jwt_env, client):
 
 def test_health_exposes_tool_acl(jwt_env, client):
     data = client.get("/api/health").json()
-    assert data["version"] == "4.5.0"
+    assert data["version"] == "5.7.0"
     assert data["tool_acl_enabled"] is True

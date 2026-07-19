@@ -33,7 +33,7 @@ def test_health_v24(client):
     assert r.status_code == 200
     data = r.json()
     assert data["status"] == "ok"
-    assert data["version"] == "4.5.0"
+    assert data["version"] == "5.7.0"
     assert data["scene_count"] >= 3
 
 

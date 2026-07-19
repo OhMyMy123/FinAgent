@@ -5,9 +5,9 @@ from functools import lru_cache
 from typing import Any, AsyncIterator, Dict, List, Tuple
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_openai import ChatOpenAI
 
 from app.config import settings
+from app.model_gateway import get_chat_model
 from app.rag.citations import (
     documents_to_citations,
     extract_rag_meta,
@@ -16,19 +16,21 @@ from app.rag.citations import (
 )
 from app.schemas import ToolCallRecord
 from app.session_store import append_turn_history, get_history, save_history
+from app.context import prepare_llm_messages
 from app.tools.kbase import search_teller_knowledge
-from app.tracing import get_langchain_callbacks
+from app.tracing import build_run_config
 from app.streaming import emit_text_tokens, message_chunk_text
-TELLER_DISCLAIMER = "以上内容来自内部业务手册，具体操作以最新制度及主管复核为准。"
+from app.prompts import load_prompt, render_prompt
 
-SYSTEM_PROMPT = f"""你是 FinAgent 网点柜员业务助手，服务于银行一线柜员。
+_PROMPT = load_prompt("teller")
+TELLER_DISCLAIMER = str(
+    (_PROMPT.meta.get("defaults") or {}).get("disclaimer")
+    or "以上内容来自内部业务手册，具体操作以最新制度及主管复核为准。"
+)
 
-工具使用规则：
-1. 回答业务流程、材料清单、合规要求时，必须先调用 search_teller_knowledge 检索知识库
-2. 回答须基于检索结果，不得编造制度条款
-3. 在回答末尾标注引用来源，格式：【来源：文档标题】
-4. 末尾必须加：「{TELLER_DISCLAIMER}」
-"""
+
+def _system_prompt() -> str:
+    return render_prompt("teller", disclaimer=TELLER_DISCLAIMER)
 
 
 def _build_tools():
@@ -123,16 +125,11 @@ def _extract_reply(messages: list) -> str:
 
 @lru_cache(maxsize=1)
 def _get_llm_agent():
-    llm = ChatOpenAI(
-        model=settings.openai_model,
-        api_key=settings.openai_api_key,
-        base_url=settings.openai_base_url,
-        temperature=0.2,
-    )
+    llm = get_chat_model("chat")
     return create_agent(
         model=llm,
         tools=_build_tools(),
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=_system_prompt(),
     )
 
 
@@ -180,11 +177,13 @@ async def _astream_llm_turn(
     message: str, session_id: str
 ) -> AsyncIterator[Dict[str, Any]]:
     agent = _get_llm_agent()
-    history = get_history(session_id)
+    full_history = get_history(session_id)
+    history = prepare_llm_messages(full_history)
     prior_len = len(history)
     user_msg = HumanMessage(content=message)
-    callbacks = get_langchain_callbacks(session_id, scene="teller")
-    config = {"configurable": {"thread_id": f"teller-{session_id}"}, "callbacks": callbacks}
+    config = build_run_config(
+        session_id, scene="teller", thread_id=f"teller-{session_id}"
+    )
 
     seen_tool_ids: set[str] = set()
     final_messages: List = list(history) + [user_msg]
@@ -236,7 +235,8 @@ async def _astream_llm_turn(
             if isinstance(output, dict) and output.get("messages"):
                 final_messages = output["messages"]
 
-    save_history(session_id, final_messages)
+    delta = final_messages[prior_len:]
+    save_history(session_id, list(full_history) + list(delta))
     tool_calls, citations = _extract_tool_calls(final_messages, since_index=prior_len)
     reply = _extract_reply(final_messages[prior_len:])
     if TELLER_DISCLAIMER not in reply:
@@ -296,14 +296,17 @@ async def astream_teller_turn(
 
 def run_llm_turn(message: str, session_id: str) -> Tuple[str, List[ToolCallRecord], List[dict]]:
     agent = _get_llm_agent()
-    history = get_history(session_id)
+    full_history = get_history(session_id)
+    history = prepare_llm_messages(full_history)
     prior_len = len(history)
     user_msg = HumanMessage(content=message)
-    callbacks = get_langchain_callbacks(session_id, scene="teller")
-    config = {"configurable": {"thread_id": f"teller-{session_id}"}, "callbacks": callbacks}
+    config = build_run_config(
+        session_id, scene="teller", thread_id=f"teller-{session_id}"
+    )
     result = agent.invoke({"messages": history + [user_msg]}, config=config)
     messages = result.get("messages", [])
-    save_history(session_id, messages)
+    delta = messages[prior_len:]
+    save_history(session_id, list(full_history) + list(delta))
 
     turn_messages = messages[prior_len:]
     reply = _extract_reply(turn_messages)

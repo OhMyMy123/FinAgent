@@ -7,32 +7,26 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_openai import ChatOpenAI
 
 from app.config import settings
 from app.guard import ToolFact, build_facts, extract_month_from_facts, validate_reply
+from app.model_gateway import get_chat_model
 from app.schemas import ToolCallRecord
 from app.session_store import append_turn_history, get_history, get_last_month, save_history, set_last_month
+from app.context import prepare_llm_messages
 from app.tools.bill import get_bill_summary, list_transactions
-from app.tracing import get_langchain_callbacks
+from app.tracing import build_run_config
 from app.streaming import emit_guard_replace, emit_text_tokens, message_chunk_text
+from app.prompts import load_prompt, render_prompt
 
 DEFAULT_MONTH = "2026-05"
 
-SYSTEM_PROMPT = """你是 FinAgent 信用卡智能助手，服务于银行信用卡客户。
+_PROMPT = load_prompt("credit_card")
+DISCLAIMER = str((_PROMPT.meta.get("defaults") or {}).get("disclaimer") or "以上信息仅供参考，具体以账单为准。")
 
-当前系统默认账单月为 {default_month}（用户说「本月/这月」即指该月）。
 
-工具使用规则（必须遵守）：
-1. 查账单总额、还款日、额度 → 调用 get_bill_summary
-2. 查消费明细、大额/最大消费 → 调用 list_transactions（大额可设 min_amount=1000）
-3. 查境外/Amazon 消费 → 调用 list_transactions，并设 merchant_keyword="境外"
-4. 涉及数值必须先调用工具，禁止编造
-5. 用户已在上文明确过的月份，后续追问不得再索要月份
-6. 若工具返回 error，如实告知并建议联系人工客服
-7. 回答简洁专业，中文；只回答用户当前问题
-8. 末尾必须加：「以上信息仅供参考，具体以账单为准。」
-""".format(default_month=DEFAULT_MONTH)
+def _system_prompt() -> str:
+    return render_prompt("credit_card", default_month=DEFAULT_MONTH, disclaimer=DISCLAIMER)
 
 
 def _build_tools():
@@ -139,16 +133,11 @@ def extract_reply(messages: list) -> str:
 
 @lru_cache(maxsize=1)
 def _get_llm_agent():
-    llm = ChatOpenAI(
-        model=settings.openai_model,
-        api_key=settings.openai_api_key,
-        base_url=settings.openai_base_url,
-        temperature=0.2,
-    )
+    llm = get_chat_model("chat")
     return create_agent(
         model=llm,
         tools=_build_tools(),
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=_system_prompt(),
     )
 
 
@@ -156,11 +145,11 @@ async def _astream_llm_turn(
     message: str, session_id: str
 ) -> AsyncIterator[Dict[str, Any]]:
     agent = _get_llm_agent()
-    history = get_history(session_id)
+    full_history = get_history(session_id)
+    history = prepare_llm_messages(full_history)
     prior_len = len(history)
     user_msg = HumanMessage(content=message)
-    callbacks = get_langchain_callbacks(session_id, scene="credit_card")
-    config = {"configurable": {"thread_id": session_id}, "callbacks": callbacks}
+    config = build_run_config(session_id, scene="credit_card")
 
     streamed_parts: List[str] = []
     seen_tool_ids: set[str] = set()
@@ -200,7 +189,8 @@ async def _astream_llm_turn(
             if isinstance(output, dict) and output.get("messages"):
                 final_messages = output["messages"]
 
-    save_history(session_id, final_messages)
+    delta = final_messages[prior_len:]
+    save_history(session_id, list(full_history) + list(delta))
     tool_calls, facts = extract_tool_calls_from_messages(final_messages, since_index=prior_len)
     month = extract_month_from_facts(facts)
     if month:
@@ -269,14 +259,15 @@ async def astream_credit_card_turn(
 
 def run_llm_turn(message: str, session_id: str) -> Tuple[str, List[ToolCallRecord], bool, str]:
     agent = _get_llm_agent()
-    history = get_history(session_id)
+    full_history = get_history(session_id)
+    history = prepare_llm_messages(full_history)
     prior_len = len(history)
     user_msg = HumanMessage(content=message)
-    callbacks = get_langchain_callbacks(session_id, scene="credit_card")
-    config = {"configurable": {"thread_id": session_id}, "callbacks": callbacks}
+    config = build_run_config(session_id, scene="credit_card")
     result = agent.invoke({"messages": history + [user_msg]}, config=config)
     messages = result.get("messages", [])
-    save_history(session_id, messages)
+    delta = messages[prior_len:]
+    save_history(session_id, list(full_history) + list(delta))
 
     turn_messages = messages[prior_len:]
     reply = extract_reply(turn_messages)
@@ -359,7 +350,7 @@ def run_mock_turn(message: str, session_id: str) -> Tuple[str, List[ToolCallReco
             t = txs[0]
             reply = (
                 f"{month} 境外消费：{t['date']} {t['merchant']} {t['amount']:.2f} 元。\n\n"
-                "以上信息仅供参考，具体以账单为准。"
+                f"{DISCLAIMER}"
             )
             return reply, tool_calls, True, "Mock 直接生成，数值来自 Tool"
         lines = [f"- {t['date']} {t['merchant']} {t['amount']:.2f} 元" for t in txs]
@@ -367,7 +358,7 @@ def run_mock_turn(message: str, session_id: str) -> Tuple[str, List[ToolCallReco
         tx_text = "\n".join(lines) if lines else "暂无符合条件的交易"
         reply = (
             f"为您查询到 {month} 的交易明细（{label}）：\n{tx_text}\n\n"
-            "以上信息仅供参考，具体以账单为准。"
+            f"{DISCLAIMER}"
         )
         return reply, tool_calls, True, "Mock 直接生成，数值来自 Tool"
 
@@ -382,7 +373,7 @@ def run_mock_turn(message: str, session_id: str) -> Tuple[str, List[ToolCallReco
     )
     data = json.loads(raw)
     if "error" in data:
-        reply = f"抱歉，{data['error']}。以上信息仅供参考，具体以账单为准。"
+        reply = f"抱歉，{data['error']}。{DISCLAIMER}"
         return reply, tool_calls, True, "Mock 错误提示"
 
     reply = (
@@ -391,7 +382,7 @@ def run_mock_turn(message: str, session_id: str) -> Tuple[str, List[ToolCallReco
         f"- 最低还款：{data['min_payment']:.2f} 元\n"
         f"- 还款日：{data['due_date']}\n"
         f"- 信用额度：{data['credit_limit']:.2f} 元，已用 {data['used_limit']:.2f} 元\n\n"
-        "以上信息仅供参考，具体以账单为准。"
+        f"{DISCLAIMER}"
     )
     return reply, tool_calls, True, "Mock 直接生成，数值来自 Tool"
 

@@ -66,10 +66,58 @@ function Start-LoggedProcess(
     return $proc
 }
 
+function Test-PythonUsable([string]$PythonExe) {
+    if (-not (Test-Path $PythonExe) -and $PythonExe -ne "python") {
+        return $false
+    }
+    try {
+        $ver = & $PythonExe -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+        if (-not $ver) { return $false }
+        $parts = $ver.Trim().Split(".")
+        $major = [int]$parts[0]
+        $minor = [int]$parts[1]
+        # FinAgent needs 3.10+
+        if ($major -lt 3 -or ($major -eq 3 -and $minor -lt 10)) { return $false }
+        & $PythonExe -c "import uvicorn, fastapi" 2>$null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 function Resolve-PythonExe {
-    $venvPy = Join-Path $Root "backend\venv\Scripts\python.exe"
-    if (Test-Path $venvPy) { return $venvPy }
-    return "python"
+    $candidates = @(
+        (Join-Path $Root "backend\venv\Scripts\python.exe"),
+        (Join-Path $Root "backend\.venv\Scripts\python.exe"),
+        "python"
+    )
+    # Prefer working Anaconda base if on PATH via `where`
+    $wherePy = & where.exe python 2>$null
+    if ($wherePy) {
+        foreach ($line in @($wherePy)) {
+            if ($line -and (Test-Path $line)) {
+                $candidates = @($line) + $candidates
+            }
+        }
+    }
+    $anaconda = "D:\Programwork\anaconda\python.exe"
+    if (Test-Path $anaconda) {
+        $candidates = @($anaconda) + $candidates
+    }
+
+    $seen = @{}
+    foreach ($py in $candidates) {
+        if (-not $py) { continue }
+        $key = $py.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        if (Test-PythonUsable $py) {
+            Write-Host "      Using Python: $py" -ForegroundColor DarkGray
+            return $py
+        }
+    }
+    throw "No usable Python 3.10+ with fastapi/uvicorn found. Install deps: python -m pip install -r backend\requirements.txt"
 }
 
 function Resolve-NpmCmd {
@@ -92,6 +140,24 @@ Write-Host " Root: $Root" -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+
+# 若由 start.bat 双击启动，记录其 CMD 窗口 PID，供 stop.bat 成功后关闭
+function Save-StartConsolePid {
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parentId = [int]$me.ParentProcessId
+        if ($parentId -le 0) { return }
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$parentId" -ErrorAction Stop
+        if (-not $parent -or $parent.Name -ne "cmd.exe") { return }
+        $cmdLine = [string]$parent.CommandLine
+        if ($cmdLine -notmatch 'start\.bat' -and $cmdLine -notmatch 'start\.ps1') { return }
+        $pidFile = Join-Path $RunDir "start-console.pid"
+        $parentId.ToString() | Out-File -FilePath $pidFile -Encoding ascii -Force
+    } catch {
+        # ignore — 直接跑 start.ps1 时不写 PID
+    }
+}
+Save-StartConsolePid
 
 foreach ($p in @(
     @{ Name = "Java Tool"; Port = $JavaPort; Skip = $SkipJava },
@@ -147,8 +213,12 @@ try {
     if ($null -eq $oldJavaUrl) { Remove-Item Env:JAVA_TOOL_BASE_URL -ErrorAction SilentlyContinue } else { $env:JAVA_TOOL_BASE_URL = $oldJavaUrl }
 }
 
-if (-not (Wait-HttpReady "http://127.0.0.1:$BackendPort/api/health" 60)) {
+if (-not (Wait-HttpReady "http://127.0.0.1:$BackendPort/api/health" 90)) {
     Write-Host ("Backend failed to start. See " + $LogDir + "\backend.err.log") -ForegroundColor Red
+    if (Test-Path (Join-Path $LogDir "backend.err.log")) {
+        Write-Host "----- backend.err.log (tail) -----" -ForegroundColor DarkYellow
+        Get-Content (Join-Path $LogDir "backend.err.log") -Tail 30
+    }
     exit 1
 }
 $health = Invoke-RestMethod "http://127.0.0.1:$BackendPort/api/health"

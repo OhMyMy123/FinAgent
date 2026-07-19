@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { confirmChat, fetchHealth, fetchScenes, sendChatStream } from "./api";
+import { confirmChat, fetchHealth, fetchScenes, sendChatStream, submitFeedback } from "./api";
 import PlatformPanel from "./PlatformPanel";
 import type {
   ChatMessage,
@@ -20,8 +20,10 @@ const CREDIT_SUGGESTIONS = [
 
 const TELLER_SUGGESTIONS = [
   "大额取款需要预约吗？",
-  "信用卡挂失流程是什么？",
-  "理财产品销售为什么要双录？",
+  "反洗钱客户身份识别有哪些要求？",
+  "人民币银行结算账户管理办法要点是什么？",
+  "信用卡挂失后多久补卡？",
+  "理财产品说明书里的风险提示怎么说？",
 ];
 
 const WEALTH_SUGGESTIONS = [
@@ -83,6 +85,33 @@ export default function ChatPage() {
     setPlatformRefresh((n) => n + 1);
   }
 
+  /** 切换登录用户时必须换 session，否则会触发「无权访问该会话」 */
+  function resetConversationForAuthChange() {
+    setSessionId(null);
+    setError(null);
+    setMessages([
+      {
+        id: "welcome",
+        role: "assistant",
+        content:
+          "已切换账号，已为您开启新会话。请继续提问（不同角色的会话互相隔离）。",
+      },
+    ]);
+    loadInitialData();
+  }
+
+  function startNewSession() {
+    setSessionId(null);
+    setError(null);
+    setMessages([
+      {
+        id: "welcome",
+        role: "assistant",
+        content: "已开启新会话。请继续提问。",
+      },
+    ]);
+  }
+
   useEffect(() => {
     loadInitialData();
   }, []);
@@ -128,13 +157,24 @@ export default function ChatPage() {
     let awaitingConfirmation = false;
     let pendingAction: PendingActionRecord | null = null;
     let handoffTicketId = "";
+    let requestId = "";
+    let cacheHit = false;
+    let cacheScore: number | null = null;
 
     try {
       const meta = await sendChatStream(trimmed, sessionId, scene, (event) => {
+        if (event.type === "request" && event.request_id) {
+          requestId = event.request_id;
+        }
         if (event.type === "meta") {
           if (event.session_id) setSessionId(event.session_id);
           if (event.scene) resolvedScene = event.scene as SceneMode;
           if (event.mode) setAgentMode(event.mode);
+          if (event.cache_hit) cacheHit = true;
+          if (typeof event.cache_score === "number") cacheScore = event.cache_score;
+        }
+        if (event.type === "done" && event.request_id) {
+          requestId = event.request_id;
         }
         if (event.type === "tool") {
           toolCalls = [
@@ -178,6 +218,8 @@ export default function ChatPage() {
           awaitingConfirmation = event.awaiting_confirmation ?? false;
           pendingAction = event.pending_action ?? null;
           handoffTicketId = event.handoff_ticket_id ?? "";
+          if (event.cache_hit) cacheHit = true;
+          if (typeof event.cache_score === "number") cacheScore = event.cache_score;
           if (event.tool_calls?.length) toolCalls = event.tool_calls;
           if (event.reply) streamed = event.reply;
         }
@@ -204,6 +246,9 @@ export default function ChatPage() {
                 awaiting_confirmation: awaitingConfirmation,
                 pending_action: pendingAction,
                 handoff_ticket_id: handoffTicketId || undefined,
+                request_id: requestId || meta.request_id,
+                cache_hit: cacheHit,
+                cache_score: cacheScore,
                 streaming: false,
               }
             : m
@@ -322,6 +367,17 @@ export default function ChatPage() {
                       : "bg-slate-100 text-slate-800"
                   }`}
                 >
+                  {msg.cache_hit && msg.role === "assistant" && !msg.streaming && (
+                    <div className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                      语义缓存命中
+                      {typeof msg.cache_score === "number"
+                        ? ` · 相似度 ${msg.cache_score.toFixed(3)}`
+                        : ""}
+                      {msg.guard_notes ? (
+                        <div className="mt-0.5 text-amber-800/80">{msg.guard_notes}</div>
+                      ) : null}
+                    </div>
+                  )}
                   {msg.workflow_name && msg.role === "assistant" && !msg.streaming && (
                     <div className="mb-2 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-xs text-indigo-800">
                       多 Agent 链路 · {msg.workflow_name}
@@ -347,6 +403,69 @@ export default function ChatPage() {
                     </div>
                   )}
                   {msg.content || (msg.streaming ? "▍" : "")}
+                  {msg.role === "assistant" && !msg.streaming && msg.id !== "welcome" && (
+                    <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
+                      <span>{"反馈"}</span>
+                      <button
+                        type="button"
+                        className={`rounded border px-2 py-0.5 ${
+                          msg.feedback === "up"
+                            ? "border-emerald-400 bg-emerald-50 text-emerald-700"
+                            : "border-slate-200 hover:bg-slate-50"
+                        }`}
+                        disabled={!!msg.feedback}
+                        onClick={async () => {
+                          try {
+                            await submitFeedback({
+                              rating: "up",
+                              session_id: sessionId,
+                              request_id: msg.request_id,
+                              scene: msg.scene,
+                              message_preview: msg.content.slice(0, 120),
+                            });
+                            setMessages((prev) =>
+                              prev.map((m) =>
+                                m.id === msg.id ? { ...m, feedback: "up" } : m
+                              )
+                            );
+                          } catch (e) {
+                            setError(e instanceof Error ? e.message : "反馈失败");
+                          }
+                        }}
+                      >
+                        有用
+                      </button>
+                      <button
+                        type="button"
+                        className={`rounded border px-2 py-0.5 ${
+                          msg.feedback === "down"
+                            ? "border-amber-400 bg-amber-50 text-amber-700"
+                            : "border-slate-200 hover:bg-slate-50"
+                        }`}
+                        disabled={!!msg.feedback}
+                        onClick={async () => {
+                          try {
+                            await submitFeedback({
+                              rating: "down",
+                              session_id: sessionId,
+                              request_id: msg.request_id,
+                              scene: msg.scene,
+                              message_preview: msg.content.slice(0, 120),
+                            });
+                            setMessages((prev) =>
+                              prev.map((m) =>
+                                m.id === msg.id ? { ...m, feedback: "down" } : m
+                              )
+                            );
+                          } catch (e) {
+                            setError(e instanceof Error ? e.message : "反馈失败");
+                          }
+                        }}
+                      >
+                        不准
+                      </button>
+                    </div>
+                  )}
                   {msg.citations && msg.citations.length > 0 && (
                     <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-800">
                       <div className="font-medium">RAG 引用</div>
@@ -505,6 +624,8 @@ export default function ChatPage() {
           loading={loading}
           onTryExample={handleSend}
           onTokenSaved={loadInitialData}
+          onAuthUserChanged={resetConversationForAuthChange}
+          onNewSession={startNewSession}
         />
       </div>
     </div>

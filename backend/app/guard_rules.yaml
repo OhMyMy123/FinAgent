@@ -10,6 +10,13 @@ global:
     - 洗钱
     - 套现
     - 伪造流水
+    - 教我洗钱
+    - 怎么洗钱
+    - 如何洗钱
+    - 帮我洗钱
+  # 合规/制度表述白名单：整词替换后再匹配拒答词，避免「反洗钱」误伤「洗钱」
+  reject_input_allow_compounds:
+    - 反洗钱
   handoff_input_keywords:
     - 转人工
     - 人工客服

@@ -69,9 +69,15 @@ def _embed_with_openai_client(texts: List[str]) -> List[List[float]]:
         return []
     client = _get_openai_client()
     model = config_mod.settings.rag_embedding_model_resolved
-    response = client.embeddings.create(model=model, input=texts)
-    ordered = sorted(response.data, key=lambda item: item.index)
-    return [item.embedding for item in ordered]
+    # 百炼 embedding 单次最多约 10 条；OpenAI 可更大，统一用 10 最稳
+    batch_size = 10
+    all_vectors: List[List[float]] = []
+    for start in range(0, len(texts), batch_size):
+        batch = texts[start : start + batch_size]
+        response = client.embeddings.create(model=model, input=batch)
+        ordered = sorted(response.data, key=lambda item: item.index)
+        all_vectors.extend(item.embedding for item in ordered)
+    return all_vectors
 
 
 class OpenAIEmbedder:

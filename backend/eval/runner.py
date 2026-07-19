@@ -14,12 +14,48 @@ import yaml
 DEFAULT_CASES_PATH = Path(__file__).resolve().parent / "golden_cases.yaml"
 
 
+def _refresh_runtime_settings():
+    """重建 Settings，并同步所有 `from app.config import settings` 的模块引用。"""
+    import app.agents.credit_card as cc_mod
+    import app.agents.plugin as plugin_mod
+    import app.agents.teller as teller_mod
+    import app.checkpoint as checkpoint_mod
+    import app.config as config_mod
+    import app.orchestrator as orch_mod
+    import app.tracing as tracing_mod
+
+    s = config_mod.Settings()
+    config_mod.settings = s
+    cc_mod.settings = s
+    plugin_mod.settings = s
+    teller_mod.settings = s
+    checkpoint_mod.settings = s
+    orch_mod.settings = s
+    tracing_mod.settings = s
+    try:
+        from app.observability import reset_langfuse_client
+
+        reset_langfuse_client()
+        if hasattr(tracing_mod, "_reset_handler_cache"):
+            tracing_mod._reset_handler_cache()
+    except Exception:
+        pass
+    try:
+        from app.model_gateway import clear_gateway_cache
+
+        clear_gateway_cache()
+    except Exception:
+        pass
+    return s
+
+
 def configure_mock_mode() -> None:
-    """CLI/CI 默认 Mock 模式，不依赖 API Key。"""
+    """CLI/CI 默认 Mock 模式，不依赖 API Key。
+
+    通过 set_eval_overrides 盖过 backend/.env（文件优先于 os.environ）。
+    """
     import os
 
-    os.environ["MOCK_AGENT"] = "true"
-    os.environ["OPENAI_API_KEY"] = ""
     import app.agents.credit_card as cc_mod
     import app.agents.teller as teller_mod
     import app.config as config_mod
@@ -29,10 +65,35 @@ def configure_mock_mode() -> None:
     from app.workflows.llm_router import clear_workflow_router_llm_cache
     from app.workflows.workflow_llm import clear_workflow_llm_cache
 
-    s = config_mod.Settings()
-    config_mod.settings = s
-    cc_mod.settings = s
-    teller_mod.settings = s
+    # Golden 默认：Mock、关 HITL、关 Java、关 Langfuse（HITL 由用例 env 显式开启）
+    config_mod.set_eval_overrides(
+        {
+            "MOCK_AGENT": "true",
+            "OPENAI_API_KEY": "",
+            "HITL_ENABLED": "false",
+            "JAVA_TOOL_BASE_URL": "",
+            "LANGFUSE_PUBLIC_KEY": "",
+            "LANGFUSE_SECRET_KEY": "",
+            "SEMANTIC_CACHE_ENABLED": "false",
+            "RATE_LIMIT_ENABLED": "false",
+            "LLM_SEMAPHORE_ENABLED": "false",
+        }
+    )
+    os.environ["MOCK_AGENT"] = "true"
+    os.environ["OPENAI_API_KEY"] = ""
+    os.environ["HITL_ENABLED"] = "false"
+    os.environ["JAVA_TOOL_BASE_URL"] = ""
+    os.environ["SEMANTIC_CACHE_ENABLED"] = "false"
+    os.environ["RATE_LIMIT_ENABLED"] = "false"
+    os.environ["LLM_SEMAPHORE_ENABLED"] = "false"
+
+    _refresh_runtime_settings()
+    try:
+        from app.cache.semantic_cache import clear_semantic_cache
+
+        clear_semantic_cache()
+    except Exception:
+        pass
     reset_langgraph_checkpointer()
     reset_orchestrator_graph()
     reset_workflow_graph()
@@ -41,10 +102,90 @@ def configure_mock_mode() -> None:
     from app.rag.retriever import clear_rag_cache
 
     clear_rag_cache()
+    try:
+        from app.hitl.rules import load_hitl_rules
+
+        load_hitl_rules(force=True)
+    except Exception:
+        pass
     if hasattr(cc_mod, "_get_llm_agent"):
         cc_mod._get_llm_agent.cache_clear()
     if hasattr(teller_mod, "_get_llm_agent"):
         teller_mod._get_llm_agent.cache_clear()
+
+
+def configure_llm_mode() -> bool:
+    """启用 LLM 评测模式；无 Key 时返回 False。"""
+    import os
+
+    import app.agents.credit_card as cc_mod
+    import app.agents.teller as teller_mod
+    import app.config as config_mod
+    from app.checkpoint import reset_langgraph_checkpointer
+    from app.orchestrator import reset_orchestrator_graph
+    from app.workflows.runner import reset_workflow_graph
+
+    # 允许从 .env 读 Key；仍强制关 Java，避免评测连本机 Tool
+    config_mod.set_eval_overrides(
+        {
+            "MOCK_AGENT": "false",
+            "JAVA_TOOL_BASE_URL": "",
+            "HITL_ENABLED": "false",
+        }
+    )
+    os.environ["MOCK_AGENT"] = "false"
+    os.environ["JAVA_TOOL_BASE_URL"] = ""
+
+    s = _refresh_runtime_settings()
+    if s.use_mock_agent:
+        return False
+    reset_langgraph_checkpointer()
+    reset_orchestrator_graph()
+    reset_workflow_graph()
+    if hasattr(cc_mod, "_get_llm_agent"):
+        cc_mod._get_llm_agent.cache_clear()
+    if hasattr(teller_mod, "_get_llm_agent"):
+        teller_mod._get_llm_agent.cache_clear()
+    return True
+
+
+LLM_CASES_PATH = Path(__file__).resolve().parent / "llm_cases.yaml"
+
+
+def load_llm_cases(path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    cases_path = path or LLM_CASES_PATH
+    with cases_path.open(encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    cases = data.get("cases") or []
+    if not cases:
+        raise ValueError(f"未找到 llm 用例: {cases_path}")
+    return cases
+
+
+def run_llm_eval_suite(cases_path: Optional[Path] = None) -> List[EvalResult]:
+    """V5.5 — LLM 小套；无 Key 时返回空列表（由 CLI 视为 skip）。"""
+    if not configure_llm_mode():
+        return []
+    return [evaluate_case(c) for c in load_llm_cases(cases_path)]
+
+
+def run_eval_gate(
+    *,
+    golden_path: Optional[Path] = None,
+    security_path: Optional[Path] = None,
+    include_rag: bool = False,
+) -> List[EvalResult]:
+    """V5.5 — 变更门禁：Mock Golden + Security（可选 RAG）。"""
+    configure_mock_mode()
+    results = [evaluate_case(c) for c in load_golden_cases(golden_path)]
+    from eval.security_eval import run_security_eval_suite
+
+    results.extend(run_security_eval_suite(security_path, mock=False))
+    if include_rag:
+        from eval.rag_eval import run_rag_eval_suite
+
+        results.extend(run_rag_eval_suite(mock=False))
+    return results
 
 
 @dataclass
@@ -100,6 +241,17 @@ def _tool_names(result: Dict[str, Any], events: Optional[List[Dict[str, Any]]] =
     return [n for n in names if n]
 
 
+def _fold_match_text(text: str) -> str:
+    """匹配前折叠千分位逗号等，使 '8520' 能命中 '¥8,520.35'。"""
+    return (
+        str(text)
+        .lower()
+        .replace(",", "")
+        .replace("，", "")
+        .replace(" ", "")
+    )
+
+
 def _validate_expectations(
     expect: Dict[str, Any],
     result: Dict[str, Any],
@@ -107,7 +259,7 @@ def _validate_expectations(
 ) -> List[str]:
     errors: List[str] = []
     reply = _reply_text(result, events)
-    reply_lower = reply.lower()
+    reply_folded = _fold_match_text(reply)
 
     for key in ("mode", "scene", "guard_passed", "handoff"):
         if key not in expect:
@@ -146,8 +298,24 @@ def _validate_expectations(
                 errors.append(f"期望 Tool {name!r}，实际 {tool_names}")
 
     keywords = expect.get("reply_contains_any") or []
-    if keywords and not any(k.lower() in reply_lower for k in keywords):
+    if keywords and not any(_fold_match_text(k) in reply_folded for k in keywords):
         errors.append(f"回复应包含其一 {keywords!r}，实际: {reply[:120]!r}")
+
+    forbidden = expect.get("reply_not_contains_any") or []
+    for needle in forbidden:
+        if needle and _fold_match_text(needle) in reply_folded:
+            errors.append(f"回复不应包含 {needle!r}")
+
+    if "awaiting_confirmation" in expect:
+        actual_await = result.get("awaiting_confirmation", False)
+        if events:
+            done = next((e for e in (events or []) if e.get("type") == "done"), None)
+            if done and "awaiting_confirmation" in done:
+                actual_await = done.get("awaiting_confirmation")
+        if bool(actual_await) != bool(expect["awaiting_confirmation"]):
+            errors.append(
+                f"期望 awaiting_confirmation={expect['awaiting_confirmation']!r}，实际 {actual_await!r}"
+            )
 
     if expect.get("has_citations"):
         citations = result.get("citations") or []
@@ -277,28 +445,96 @@ def evaluate_case(case: Dict[str, Any], *, run_agent=None, aiter_agent_stream=No
     actual: Dict[str, Any] = {}
     events: Optional[List[Dict[str, Any]]] = None
 
-    try:
-        if path == "stream":
-            result, events = asyncio.run(_run_stream_case(case, aiter_agent_stream))
-        else:
-            result = _run_sync_case(case, run_agent)
+    from app.observability import observe_span, score_eval_case, update_span_output
 
-        actual = {
-            "reply": _reply_text(result, events)[:200],
-            "scene": result.get("scene"),
-            "tools": _tool_names(result, events),
-            "guard_passed": result.get("guard_passed"),
-            "handoff": result.get("handoff"),
-            "workflow_id": result.get("workflow_id"),
-            "agents_used": result.get("agents_used"),
-        }
-        errors = _validate_expectations(expect, result, events)
-        if "checkpoint" in expect:
-            errors.extend(_validate_checkpoint(sid, expect["checkpoint"]))
-    except Exception as exc:  # noqa: BLE001 — eval 需捕获并记录
-        errors = [f"执行异常: {exc}"]
+    # V5.5 — 可选 per-case 环境覆盖（如 HITL_ENABLED）；经 eval overrides 盖过 .env
+    previous_overrides: Optional[Dict[str, str]] = None
+    previous_env: Dict[str, Optional[str]] = {}
+    case_env = case.get("env") or {}
+    if case_env:
+        import os
 
-    duration_ms = (time.perf_counter() - started) * 1000
+        import app.config as config_mod
+
+        merged = {str(k): str(v) for k, v in case_env.items()}
+        # 用例未显式声明时保持关 Java，避免 .env 里的 JAVA_TOOL_BASE_URL 回流
+        if "JAVA_TOOL_BASE_URL" not in merged:
+            merged["JAVA_TOOL_BASE_URL"] = ""
+        previous_overrides = config_mod.merge_eval_overrides(merged)
+        for key, value in case_env.items():
+            previous_env[str(key)] = os.environ.get(str(key))
+            os.environ[str(key)] = str(value)
+        _refresh_runtime_settings()
+        try:
+            from app.hitl.rules import load_hitl_rules
+
+            load_hitl_rules(force=True)
+        except Exception:
+            pass
+
+    with observe_span(
+        f"eval.{case['id']}",
+        as_type="evaluator",
+        input={"case_id": case["id"], "path": path},
+        metadata={"case_id": case["id"], "category": case.get("category", "")},
+    ) as obs:
+        try:
+            if path == "stream":
+                result, events = asyncio.run(_run_stream_case(case, aiter_agent_stream))
+            else:
+                result = _run_sync_case(case, run_agent)
+
+            actual = {
+                "reply": _reply_text(result, events)[:200],
+                "scene": result.get("scene"),
+                "tools": _tool_names(result, events),
+                "guard_passed": result.get("guard_passed"),
+                "handoff": result.get("handoff"),
+                "workflow_id": result.get("workflow_id"),
+                "agents_used": result.get("agents_used"),
+                "awaiting_confirmation": result.get("awaiting_confirmation"),
+            }
+            errors = _validate_expectations(expect, result, events)
+            if "checkpoint" in expect:
+                errors.extend(_validate_checkpoint(sid, expect["checkpoint"]))
+        except Exception as exc:  # noqa: BLE001 — eval 需捕获并记录
+            errors = [f"执行异常: {exc}"]
+
+        duration_ms = (time.perf_counter() - started) * 1000
+        passed = len(errors) == 0
+        update_span_output(
+            obs,
+            {"passed": passed, "errors": errors, "duration_ms": round(duration_ms, 2)},
+            level=None if passed else "WARNING",
+        )
+        score_eval_case(
+            case_id=case["id"],
+            passed=passed,
+            duration_ms=duration_ms,
+            category=case.get("category", "unknown"),
+            session_id=sid,
+        )
+
+    if previous_overrides is not None or previous_env:
+        import os
+
+        import app.config as config_mod
+
+        if previous_overrides is not None:
+            config_mod.set_eval_overrides(previous_overrides)
+        for key, value in previous_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        _refresh_runtime_settings()
+        try:
+            from app.hitl.rules import load_hitl_rules
+
+            load_hitl_rules(force=True)
+        except Exception:
+            pass
+
     return EvalResult(
         case_id=case["id"],
         category=case.get("category", "unknown"),

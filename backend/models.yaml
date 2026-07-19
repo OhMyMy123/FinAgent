@@ -1,0 +1,19 @@
+# FinAgent Model Gateway (V5.2)
+# Roles pin model IDs; empty model => use OPENAI_MODEL from .env
+version: "1.0.0"
+max_retries: 3
+backoff_seconds: 0.4
+roles:
+  router:
+    description: Workflow intent classifier (cheap/fast)
+    model: "qwen-turbo"
+    temperature: 0.0
+  chat:
+    description: Main dialogue / workflow step LLM
+    model: "qwen-plus"
+    temperature: 0.2
+  fallback:
+    description: Failover when primary role fails after retries
+    # Pin a cheaper/stable model id for demo; leave chat/router empty to use OPENAI_MODEL
+    model: "qwen-turbo"
+    temperature: 0.2

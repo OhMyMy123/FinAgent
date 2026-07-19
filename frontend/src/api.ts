@@ -1,6 +1,5 @@
 import { authHeaders } from "./auth";
 import type {
-  AuditEventItem,
   AuditEventsResponse,
   AuthToolsResponse,
   ChatResponse,
@@ -9,6 +8,7 @@ import type {
   LoginResponse,
   SceneMode,
   SceneSummary,
+  SettingsListResponse,
   StreamEvent,
   WorkflowSummary,
 } from "./types";
@@ -16,7 +16,15 @@ import type {
 async function parseError(res: Response, fallback: string): Promise<string> {
   const text = await res.text();
   try {
-    const data = JSON.parse(text) as { message?: string; code?: string };
+    const raw = JSON.parse(text) as {
+      message?: string;
+      code?: string;
+      detail?: string | { message?: string; code?: string };
+    };
+    const data =
+      typeof raw.detail === "object" && raw.detail
+        ? { code: raw.detail.code ?? raw.code, message: raw.detail.message ?? raw.message }
+        : { code: raw.code, message: typeof raw.detail === "string" ? raw.detail : raw.message };
     if (data.code === "unauthorized" || data.code === "invalid_api_key" || data.code === "invalid_token" || data.code === "token_expired") {
       return "鉴权失败：请登录或配置 Bearer Token";
     }
@@ -24,15 +32,37 @@ async function parseError(res: Response, fallback: string): Promise<string> {
       return data.message || "当前角色无权访问该场景";
     }
     if (data.code === "session_forbidden") {
-      return data.message || "无权访问该会话";
+      return (
+        data.message ||
+        "无权访问该会话（会话属于其他用户）。请重新登录后系统会自动新开会话，或点「新会话」。"
+      );
     }
     if (data.code === "tool_forbidden") {
       return data.message || "当前角色无权调用该 Tool";
+    }
+    if (data.code === "settings_forbidden") {
+      return data.message || "仅 admin 可管理配置";
     }
     return data.message || text || fallback;
   } catch {
     return text || fallback;
   }
+}
+
+export async function submitFeedback(payload: {
+  rating: "up" | "down";
+  session_id?: string | null;
+  request_id?: string | null;
+  scene?: string | null;
+  comment?: string;
+  message_preview?: string;
+}): Promise<void> {
+  const res = await fetch("/api/feedback", {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "反馈提交失败"));
 }
 
 export async function loginUser(username: string, password: string): Promise<LoginResponse> {
@@ -68,6 +98,24 @@ export async function fetchAuditEvents(limit = 30): Promise<AuditEventsResponse 
   if (res.status === 401) return null;
   if (res.status === 403) throw new Error("仅 admin 可查看审计日志");
   if (!res.ok) throw new Error(await parseError(res, "无法加载审计日志"));
+  return res.json();
+}
+
+export async function fetchAdminSettings(): Promise<SettingsListResponse> {
+  const res = await fetch("/api/admin/settings", { headers: authHeaders() });
+  if (!res.ok) throw new Error(await parseError(res, "无法加载环境配置"));
+  return res.json();
+}
+
+export async function updateAdminSettings(
+  updates: Record<string, string>
+): Promise<SettingsListResponse> {
+  const res = await fetch("/api/admin/settings", {
+    method: "PUT",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ updates }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "保存环境配置失败"));
   return res.json();
 }
 
@@ -175,6 +223,12 @@ export async function sendChatStream(
           guard_notes: event.guard_notes,
           scene: event.scene,
           citations: event.citations,
+          request_id: event.request_id,
+          cache_hit: event.cache_hit,
+          cache_score: event.cache_score,
+          workflow_id: event.workflow_id,
+          workflow_name: event.workflow_name,
+          agents_used: event.agents_used,
         };
       }
       if (event.type === "meta") {
@@ -184,6 +238,9 @@ export async function sendChatStream(
           tool_calls: [],
           mode: (event.mode as ChatResponse["mode"]) ?? "mock",
           scene: event.scene,
+          request_id: event.request_id,
+          cache_hit: event.cache_hit,
+          cache_score: event.cache_score,
         };
       }
     }

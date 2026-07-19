@@ -14,6 +14,11 @@ ROLE_SCENES: dict[str, Set[str]] = {
     "admin": {"*"},
 }
 
+# auto 误路由到无权场景时，可回落到角色「主场景」（仅这些角色）
+ROLE_HOME_SCENE: dict[str, str] = {
+    "teller": "teller",
+}
+
 
 def allowed_scenes(role: str) -> Set[str]:
     return ROLE_SCENES.get(role, set())
@@ -45,11 +50,28 @@ def assert_scene_access(user: CurrentUser, scene_id: str, message: str = "") -> 
 
 
 def assert_route_access(user: CurrentUser, message: str, requested_scene: str) -> str:
-    """校验请求场景与智能路由解析后的场景均在该角色 ACL 内。"""
-    from app.scene_registry import resolve_scene
+    """返回实际应使用的场景 id（auto 会解析并做角色纠偏）。
+
+    - customer 问理财仍 403（无权 wealth）
+    - teller 问监管/理财办法：纠偏到 teller，避免落到 credit_card/wealth
+    """
+    from app.scene_registry import resolve_scene, resolve_scene_among
 
     assert_scene_access(user, requested_scene, message)
-    resolved = resolve_scene(message, requested_scene)
-    if resolved != requested_scene:
-        assert_scene_access(user, resolved, message)
+
+    if requested_scene != "auto":
+        return requested_scene
+
+    resolved = resolve_scene(message, "auto")
+    if scene_allowed(user, resolved):
+        return resolved
+
+    home = ROLE_HOME_SCENE.get(user.role)
+    allowed = allowed_scenes(user.role)
+    if home and home in allowed:
+        # 柜员等角色：在允许集合内重路由，默认回主场景
+        return resolve_scene_among(message, allowed, role_fallback=home)
+
+    # 其他角色保持严格拒绝（如 customer → wealth）
+    assert_scene_access(user, resolved, message)
     return resolved

@@ -6,16 +6,16 @@ from typing import Any, AsyncIterator, Dict, List
 
 from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage
-from langchain_openai import ChatOpenAI
 
 from app.config import settings
 from app.hitl.gate import is_hitl_pending
+from app.model_gateway import get_chat_model
 from app.scene_registry import SceneDefinition, match_mock_rule
 from app.schemas import ToolCallRecord
 from app.session_store import append_turn_history
 from app.streaming import emit_text_tokens
 from app.tools.registry import invoke_tool
-from app.tracing import get_langchain_callbacks
+from app.tracing import build_run_config
 
 
 def _format_args(rule_args: Dict[str, Any], message: str) -> Dict[str, Any]:
@@ -158,12 +158,7 @@ def _get_plugin_agent(system_prompt: str, tool_names: tuple[str, ...]):
             )
         )
 
-    llm = ChatOpenAI(
-        model=settings.openai_model,
-        api_key=settings.openai_api_key,
-        base_url=settings.openai_base_url,
-        temperature=0.2,
-    )
+    llm = get_chat_model("chat")
     return create_agent(model=llm, tools=tools, system_prompt=system_prompt)
 
 
@@ -174,8 +169,9 @@ def _run_llm_plugin(scene: SceneDefinition, message: str, session_id: str) -> Di
         prompt += f"\n末尾必须加：{scene.disclaimer}"
 
     agent = _get_plugin_agent(prompt, tool_names)
-    callbacks = get_langchain_callbacks(session_id, scene=scene.id)
-    config = {"configurable": {"thread_id": f"{scene.id}-{session_id}"}, "callbacks": callbacks}
+    config = build_run_config(
+        session_id, scene=scene.id, thread_id=f"{scene.id}-{session_id}"
+    )
     result = agent.invoke({"messages": [HumanMessage(content=message)]}, config=config)
     messages = result.get("messages", [])
     reply = ""
