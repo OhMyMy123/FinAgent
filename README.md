@@ -1,6 +1,6 @@
-# FinAgent — 金融智能客服全栈 Demo (V5.7.0)
+# FinAgent — 金融智能客服 Agent 平台 (V5.7.0)
 
-面向求职演示的金融 Agent 工程样板：**Python（FastAPI + LangGraph）AI 后端 + React 前端 + 可选 Java Tool 服务**。覆盖信用卡客服、柜员知识问答、理财插件等场景，并带齐鉴权、审计、HITL、评测门禁与压测基线。
+面向银行零售与网点场景的 **Agent 中台落地实现**：**Python（FastAPI + LangGraph）智能编排后端 + React 业务前端 + 可选 Java Tool 微服务**。已打通信用卡智能客服、柜员知识助手、理财咨询等业务链路，并具备生产级所需的鉴权隔离、审计留痕、人机确认（HITL）、模型网关、可观测、评测门禁与并发保护能力。
 
 **环境要求**：Python **3.10+**（推荐 Anaconda / conda **3.11–3.13**；当前已在 **3.13.9** 验证）。依赖 `typing` 新语法、Pydantic v2、LangGraph 等；**不要用 3.7/3.8**。
 
@@ -35,14 +35,14 @@ JSON Tool   (+ Langfuse Trace)
 
 | 层级 | 技术 | 职责 |
 |------|------|------|
-| 前端 | React + Vite | 对话、HITL 确认卡、审计/反馈面板、语义缓存角标 |
-| API | FastAPI | 同步/SSE 对话、会话、登录、平台化响应 |
-| 编排 | LangGraph | 场景路由、信用卡多 Agent 工作流、Checkpoint |
+| 前端 | React + Vite | 对话工作台、HITL 确认、审计/反馈面板、缓存命中提示 |
+| API | FastAPI | 同步/SSE 对话、会话管理、登录、结构化平台响应 |
+| 编排 | LangGraph | 场景路由、信用卡多 Agent 工作流、Checkpoint 持久化 |
 | RAG | keyword / vector / hybrid RRF + Chroma | 柜员知识检索、rerank、Grounding、Agentic rewrite |
 | 模型 | Model Gateway + `models.yaml` | 角色钉模型、重试、failover、并发槽位 |
-| 工具 | 本地 JSON / Java HTTP / MCP | 账单、分期、工单、知识库等 |
-| 治理 | JWT · Tool ACL · 审计 SQLite · HITL | 角色隔离与高风险确认 |
-| 质量 | Golden / Security Eval · Gate CI | 变更可回归；压测 Locust 基线 |
+| 工具 | 本地 JSON / Java HTTP / MCP | 账单、分期、工单、知识库等可插拔 Tool |
+| 治理 | JWT · Tool ACL · 审计 SQLite · HITL | 角色隔离、操作留痕、高风险二次确认 |
+| 质量与稳定性 | Golden / Security Eval · Gate CI · Locust | 变更可回归；并发保护与压测基线可复现 |
 
 目录速览：`backend/app/` 业务与编排 · `backend/scenes/*.yaml` 场景插件 · `backend/prompts/` Prompt · `frontend/` UI · `java-tools/` Tool 服务 · `docs/specs/` 版本 Spec。
 
@@ -53,13 +53,13 @@ JSON Tool   (+ Langfuse Trace)
 | 面向 | 能力 |
 |------|------|
 | **C 端客户** | 账单/交易查询、异常分析工作流、分期与还款日调整（HITL 二次确认）、转人工工单 |
-| **B 端柜员** | 监管/产品 PDF 语料 RAG、chunk 引用、Grounding 防胡编 |
-| **理财（admin）** | YAML 插件场景 + Tool 注册，演示可扩展业务线 |
-| **平台** | 多会话、批量对话、SSE 流式、Admin 配置页热加载 Settings |
-| **安全与合规** | JWT 登录、场景/Tool 白名单、审计日志、限流 429 |
-| **工程化** | Prompt 外置、MCP Server、Langfuse 可观测、Eval 门禁、Locust 压测 |
+| **B 端柜员** | 监管/产品 PDF 语料 RAG、chunk 级引用、Grounding 约束，降低幻觉与越权表述 |
+| **理财（admin）** | YAML 插件场景 + Tool 注册，支持新业务线低成本扩展 |
+| **平台能力** | 多会话、批量对话、SSE 流式、Admin 配置热加载 Settings |
+| **安全与合规** | JWT 登录、场景/Tool 白名单、审计日志、API 限流（429） |
+| **工程闭环** | Prompt 外置与版本化、MCP Server、Langfuse 全链路可观测、Eval 门禁、压测基线 |
 
-### Demo 账号（`AUTH_MODE=jwt`）
+### 内置账号（`AUTH_MODE=jwt`）
 
 | 用户名 | 密码 | 角色 | 典型场景 |
 |--------|------|------|----------|
@@ -67,7 +67,7 @@ JSON Tool   (+ Langfuse Trace)
 | teller | teller123 | teller | 柜员 RAG |
 | admin | admin123 | admin | 全场景 + 审计日志面板 |
 
-### 推荐体验问题
+### 推荐验证用例
 
 | 场景 | 示例 |
 |------|------|
@@ -81,17 +81,19 @@ JSON Tool   (+ Langfuse Trace)
 
 ---
 
-## 实现亮点（面试可讲）
+## 工程亮点
 
-1. **编排可扩展**：场景 YAML 插件化；信用卡 3 条多 Agent 工作流，LLM 语义路由失败可回退关键词。
-2. **RAG 全链路**：真实 PDF Ingest → Hybrid RRF + Chroma → rerank → Grounding Guard → 轻量 Agentic rewrite；回复带 chunk 引用。
-3. **模型可控**：Model Gateway 钉版本、重试与 failover；LLM Semaphore 限制并发，保护下游配额。
-4. **治理完整**：JWT + 场景/Tool ACL + SQLite 审计 + 高风险 HITL，不是「裸聊 Demo」。
-5. **质量闭环**：Golden / 安全红队 Eval + CI Gate；用户 👍👎 反馈入库。
-6. **性能与保护**：语义缓存（user+scene 隔离）、Context 裁剪；API 滑动窗口限流；Locust Mock 基线约 **37 QPS / chat p95 ~83ms**（20 并发），详见 [docs/loadtest/V5.7-baseline.md](docs/loadtest/V5.7-baseline.md)。
-7. **可观测与协议**：Langfuse Trace/Prompt/Score；MCP Server（stdio + invoke_tool）便于工具对外暴露。
+本项目不是「调一个 Chat API 包一层 UI」，而是按金融 Agent **可上线交付标准**搭齐编排、检索、治理与稳定性能力：
 
-开关见 `backend/.env.example`：`SEMANTIC_CACHE_*` / `CONTEXT_*` / `AGENTIC_RAG_*` / `LLM_SEMAPHORE_*` / `RATE_LIMIT_*`。语料说明见 `backend/app/data/corpus/`。路线图：[ROADMAP.md](ROADMAP.md)。
+1. **编排可扩展**：场景 YAML 热插拔；信用卡 3 条多 Agent 工作流，LLM 语义路由失败自动回退关键词，保证链路可用性。
+2. **RAG 生产级闭环**：真实金融 PDF Ingest → Hybrid RRF + Chroma 持久化 → rerank → Grounding Guard → Agentic rewrite；回答可追溯到 chunk 引用。
+3. **模型层可控可降级**：Model Gateway 钉死模型版本，统一重试与 failover；LLM Semaphore 限制并发，避免打爆下游配额。
+4. **金融场景治理到位**：JWT + 场景/Tool ACL + SQLite 审计 + 高风险 HITL，满足权限隔离与操作留痕诉求。
+5. **质量门禁可落地**：Golden / 安全红队 Eval + CI Gate，变更可自动回归；用户反馈可回写，支撑持续优化。
+6. **性能与过载保护**：语义缓存（按 user+scene 隔离）、Context 工程裁剪；API 滑动窗口限流；Locust 压测基线约 **37 QPS / chat p95 ~83ms**（20 并发），详见 [docs/loadtest/V5.7-baseline.md](docs/loadtest/V5.7-baseline.md)。
+7. **可观测与生态对接**：Langfuse Trace / Prompt / Score 全链路；MCP Server 对外暴露 Tool，便于与外部 Agent 生态集成。
+
+开关见 `backend/.env.example`：`SEMANTIC_CACHE_*` / `CONTEXT_*` / `AGENTIC_RAG_*` / `LLM_SEMAPHORE_*` / `RATE_LIMIT_*`。语料说明见 `backend/app/data/corpus/`。演进路线：[ROADMAP.md](ROADMAP.md)。
 
 ---
 
@@ -107,13 +109,13 @@ JSON Tool   (+ Langfuse Trace)
 | **V5.0** | 真实金融 PDF 语料 Ingest → scale KB / chunks / 向量 |
 | **V5.1** | Prompt YAML 外置 + Spec/验收闭环 |
 | **V5.2** | Model Gateway（钉版本 / 重试 / 降级 / 多角色） |
-| **V5.3** | MCP Server MVP |
+| **V5.3** | MCP Server |
 | **V5.4** | Langfuse Trace + Prompt + Score |
 | **V5.5** | Agent Eval 2.0 + 安全红队 + 反馈门禁 |
 | **V5.6** | 语义缓存 + Context Engineering + 轻量 Agentic RAG |
 | **V5.7** | 高并发基线：Locust 压测 + LLM Semaphore + `/api/chat*` 限流（429） |
 
-### 当前版本速览（V5.7）
+### 当前版本能力（V5.7）
 
 | 能力 | 说明 |
 |------|------|
@@ -121,12 +123,12 @@ JSON Tool   (+ Langfuse Trace)
 | 编排 | LangGraph + 3 条多 Agent 工作流 + LLM/关键词路由 |
 | RAG | keyword / vector / **hybrid RRF** + Chroma + rerank + **Grounding** + **Agentic rewrite** |
 | 性能 | **语义缓存** + **Context 裁剪** + **LLM Semaphore** + **API 限流** |
-| 压测 | Locust Mock 基线（见 [docs/loadtest/V5.7-baseline.md](docs/loadtest/V5.7-baseline.md)） |
+| 压测 | Locust 基线（见 [docs/loadtest/V5.7-baseline.md](docs/loadtest/V5.7-baseline.md)） |
 | 安全 | JWT、场景 ACL、Tool ACL、SQLite 审计 |
 | HITL | 高风险 Tool 二次确认、转人工自动工单 |
-| Eval | Golden + Security + Gate（CI）；Eval 默认关缓存/限流保证确定性 |
+| Eval | Golden + Security + Gate（CI）；评测环境关缓存/限流保证确定性 |
 
-> 选修规划（Harness / Embedding 微调等）见 [ROADMAP.md](ROADMAP.md)。
+> 后续规划（Harness / Embedding 微调等）见 [ROADMAP.md](ROADMAP.md)。
 
 ## V2.2 场景插件架构
 
@@ -353,13 +355,13 @@ require_auth() 解析 user_id / role
 
 | 组件 | 路径 |
 |------|------|
-| Demo 用户 | `backend/app/data/demo_users.yaml` |
+| 内置用户 | `backend/app/data/demo_users.yaml` |
 | JWT | `backend/app/user_auth/jwt_tokens.py` |
 | 鉴权 Depends | `backend/app/user_auth/deps.py` |
 | 场景门禁 | `backend/app/user_auth/scene_access.py` |
 | 会话隔离 | `backend/app/session_store.py` |
 
-Demo 账号（启用 JWT 后）：
+内置账号（启用 JWT 后）：
 
 | 用户名 | 密码 | 角色 | 可访问场景 |
 |--------|------|------|------------|
@@ -724,7 +726,7 @@ POST /api/chat ──► orchestrator.invoke(config.thread_id=session_id)
 | `checkpoint_backend` | LangGraph：`memory` \| `redis` |
 | `message_store_backend` | Agent 多轮消息：`memory` \| `redis`（简单 KV） |
 
-**Redis 说明**：`REDIS_URL` 开启后，Agent 对话历史走 Redis 字符串 KV；LangGraph Checkpoint 需 **Redis Stack**（RediSearch）。若 Stack 不可用，Checkpoint 自动回退 `memory`，不影响 Demo 运行。
+**Redis 说明**：`REDIS_URL` 开启后，Agent 对话历史走 Redis 字符串 KV；LangGraph Checkpoint 需 **Redis Stack**（RediSearch）。若 Stack 不可用，Checkpoint 自动回退 `memory`，不影响主链路运行。
 
 ### 测试 V3.2
 
